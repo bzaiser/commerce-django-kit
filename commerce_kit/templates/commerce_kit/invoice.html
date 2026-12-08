@@ -1,0 +1,105 @@
+{% extends "design_studio/layouts/base.html" %}
+{% block title %}Rechnung {{ order.order_number }}{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3 d-print-none">
+    <a href="{% url 'commerce_kit:orders' %}" class="btn btn-sm btn-outline-secondary rounded-pill"><i class="bi bi-arrow-left me-1"></i>Zurück zu Aufträgen</a>
+    <button type="button" onclick="window.print()" class="btn btn-sm btn-primary rounded-pill"><i class="bi bi-printer me-1"></i>Rechnung drucken / PDF</button>
+</div>
+
+<div class="card shadow-sm mx-auto" style="max-width: 820px;">
+    <div class="card-body p-4 p-md-5">
+        <div class="row mb-4 pb-3 border-bottom">
+            <div class="col-sm-6">
+                <h2 class="h4 fw-bold text-primary mb-1">{{ cfg.sender_name|default:cfg.shop_title }}</h2>
+                {% if cfg.sender_address %}<div class="small text-muted" style="white-space: pre-line;">{{ cfg.sender_address }}</div>{% endif %}
+                <div class="small text-muted mt-1">
+                    {% if cfg.sender_email %}{{ cfg.sender_email }}{% endif %}
+                    {% if cfg.sender_phone %} · {{ cfg.sender_phone }}{% endif %}
+                </div>
+                {% if cfg.tax_id %}<div class="small text-muted">USt-IdNr.: {{ cfg.tax_id }}</div>{% endif %}
+            </div>
+            <div class="col-sm-6 text-sm-end mt-3 mt-sm-0">
+                <h3 class="h5 fw-bold mb-1">RECHNUNG</h3>
+                <div class="small">Rechnungs-/Auftragsnr.: <span class="font-monospace fw-semibold">{{ order.order_number }}</span></div>
+                <div class="small text-muted">Datum: {{ order.created_at|date:"d.m.Y" }}</div>
+                <div class="small text-muted">Zahlungsart: {{ order.payment_method }}</div>
+            </div>
+        </div>
+
+        <div class="mb-4">
+            <div class="small text-uppercase text-muted fw-semibold mb-1">Rechnungsempfänger</div>
+            <div class="fw-bold">{{ order.customer_name }}</div>
+            {% if order.billing_address %}
+            <div class="small" style="white-space: pre-line;">{{ order.billing_address }}</div>
+            {% elif order.shipping_address %}
+            <div class="small" style="white-space: pre-line;">{{ order.shipping_address }}</div>
+            {% endif %}
+            {% if order.customer_email %}<div class="small text-muted">{{ order.customer_email }}</div>{% endif %}
+        </div>
+
+        <div class="table-responsive mb-4">
+            <table class="table table-sm align-middle">
+                <thead class="table-light">
+                    <tr>
+                        <th>Pos.</th>
+                        <th>Artikel</th>
+                        <th class="text-end">Menge</th>
+                        <th class="text-end">Einzelpreis</th>
+                        <th class="text-end">Gesamt</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in order.items.all %}
+                    <tr>
+                        <td>{{ forloop.counter }}</td>
+                        <td>
+                            <div class="fw-semibold">{{ item.product_title }}</div>
+                            {% if item.sku %}<div class="small text-muted font-monospace">SKU: {{ item.sku }}</div>{% endif %}
+                        </td>
+                        <td class="text-end">{{ item.quantity }}</td>
+                        <td class="text-end">{{ item.unit_price|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                        <td class="text-end fw-semibold">{{ item.line_total|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    </tr>
+                    {% endfor %}
+                    {% if order.shipping_cost > 0 %}
+                    <tr>
+                        <td></td>
+                        <td>Versandkosten</td>
+                        <td class="text-end">1</td>
+                        <td class="text-end">{{ order.shipping_cost|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                        <td class="text-end">{{ order.shipping_cost|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    </tr>
+                    {% endif %}
+                    {% if order.discount_amount > 0 %}
+                    <tr>
+                        <td></td>
+                        <td>Rabatt</td>
+                        <td class="text-end">1</td>
+                        <td class="text-end">-{{ order.discount_amount|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                        <td class="text-end text-success">-{{ order.discount_amount|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    </tr>
+                    {% endif %}
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="4" class="text-end text-muted small">Nettobetrag</td>
+                        <td class="text-end small">{{ net_total|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    </tr>
+                    <tr>
+                        <td colspan="4" class="text-end text-muted small">Enthaltene MwSt. ({{ vat_rate|floatformat:2 }}%)</td>
+                        <td class="text-end small">{{ vat_amount|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    </tr>
+                    <tr class="table-light">
+                        <td colspan="4" class="text-end fw-bold">Gesamtbetrag (Brutto)</td>
+                        <td class="text-end fw-bold fs-6">{{ order.total_gross|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+
+        {% if order.notes %}
+        <div class="small text-muted border-top pt-3"><strong>Hinweis:</strong> {{ order.notes }}</div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

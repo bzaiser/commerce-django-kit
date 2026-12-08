@@ -21,6 +21,13 @@ class CommerceSettings(models.Model):
     enable_shipping = models.BooleanField(default=True)
     enable_shop = models.BooleanField(default=True)
 
+    # Sender / invoice details
+    sender_name = models.CharField(max_length=160, blank=True, default="")
+    sender_address = models.TextField(blank=True, default="")
+    sender_email = models.EmailField(blank=True, default="")
+    sender_phone = models.CharField(max_length=60, blank=True, default="")
+    tax_id = models.CharField(max_length=64, blank=True, default="")
+
     updated_at = models.DateTimeField(auto_now=True)
 
     @classmethod
@@ -245,10 +252,21 @@ class OrderItem(models.Model):
 
 
 class ProductionStage(models.Model):
+    ROLE_CHOICES = [
+        ("queue", "Warteschlange / Bestellt"),
+        ("production", "In Fertigung"),
+        ("qa", "Qualitätsprüfung"),
+        ("packing", "Verpackt / Versandbereit"),
+        ("shipped", "Versendet"),
+        ("delivered", "Geliefert / Archiv"),
+        ("custom", "Benutzerdefiniert"),
+    ]
+
     name = models.CharField(max_length=80)
     slug = models.SlugField(max_length=100, unique=True, blank=True)
     color_state = models.PositiveSmallIntegerField(default=1)
     position = models.PositiveIntegerField(default=10, db_index=True)
+    stage_role = models.CharField(max_length=20, choices=ROLE_CHOICES, default="custom", db_index=True)
     is_done_stage = models.BooleanField(default=False)
 
     class Meta:

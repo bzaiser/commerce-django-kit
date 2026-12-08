@@ -10,14 +10,17 @@ from .models import (
     Product,
     ProductionJob,
     ProductionStage,
+    Shipment,
     StockMovement,
 )
 
 DEFAULT_PRODUCTION_STAGES = [
-    ("Warteschlange", "warteschlange", 1, 10, False),
-    ("In Fertigung", "in-fertigung", 3, 20, False),
-    ("Qualitätsprüfung", "qualitaetspruefung", 5, 30, False),
-    ("Fertig", "fertig", 2, 40, True),
+    ("Warteschlange", "warteschlange", 1, 10, "queue", False),
+    ("In Fertigung", "in-fertigung", 3, 20, "production", False),
+    ("Qualitätsprüfung", "qualitaetspruefung", 5, 30, "qa", False),
+    ("Verpackt / Versandbereit", "verpackt", 4, 40, "packing", True),
+    ("Versendet", "versendet", 2, 50, "shipped", False),
+    ("Geliefert / Archiv", "geliefert", 6, 60, "delivered", False),
 ]
 
 
@@ -42,12 +45,48 @@ def next_commerce_number(prefix: str, model_cls, field_name: str) -> str:
 
 def seed_default_stages() -> list[ProductionStage]:
     if ProductionStage.objects.exists():
+        # Ensure shipping/delivery stages exist if DB only has legacy 4-stage seed
+        existing_roles = set(ProductionStage.objects.values_list("stage_role", flat=True))
+        if existing_roles <= {"custom"}:
+            slug_role_map = {
+                "warteschlange": "queue",
+                "in-fertigung": "production",
+                "qualitaetspruefung": "qa",
+                "fertig": "packing",
+                "verpackt": "packing",
+                "versendet": "shipped",
+                "geliefert": "delivered",
+            }
+            for st in ProductionStage.objects.all():
+                role = slug_role_map.get(st.slug)
+                if not role and st.is_done_stage:
+                    role = "packing"
+                if role:
+                    st.stage_role = role
+                    st.save(update_fields=["stage_role"])
+            existing_roles = set(ProductionStage.objects.values_list("stage_role", flat=True))
+        if "shipped" not in existing_roles:
+            max_pos = ProductionStage.objects.order_by("-position").values_list("position", flat=True).first() or 40
+            ProductionStage.objects.get_or_create(
+                slug="versendet",
+                defaults={"name": "Versendet", "color_state": 2, "position": max_pos + 10, "stage_role": "shipped", "is_done_stage": False},
+            )
+            ProductionStage.objects.get_or_create(
+                slug="geliefert",
+                defaults={"name": "Geliefert / Archiv", "color_state": 6, "position": max_pos + 20, "stage_role": "delivered", "is_done_stage": False},
+            )
         return list(ProductionStage.objects.all())
     stages = []
-    for name, slug, cs, pos, is_done in DEFAULT_PRODUCTION_STAGES:
+    for name, slug, cs, pos, role, is_done in DEFAULT_PRODUCTION_STAGES:
         st, _ = ProductionStage.objects.get_or_create(
             slug=slug,
-            defaults={"name": name, "color_state": cs, "position": pos, "is_done_stage": is_done},
+            defaults={
+                "name": name,
+                "color_state": cs,
+                "position": pos,
+                "stage_role": role,
+                "is_done_stage": is_done,
+            },
         )
         stages.append(st)
     return stages
@@ -104,9 +143,19 @@ def record_stock_movement(
     return mv
 
 
-def move_production_job(job: ProductionJob, target_stage: ProductionStage, user=None) -> ProductionJob:
+def move_production_job(
+    job: ProductionJob,
+    target_stage: ProductionStage,
+    user=None,
+    carrier: str = "",
+    tracking_number: str = "",
+    ordered_ids: list[int] | None = None,
+) -> ProductionJob:
     job.stage = target_stage
-    if target_stage.is_done_stage and not job.completed_at:
+    role = target_stage.stage_role
+    is_finished_production = target_stage.is_done_stage or role in ("packing", "shipped", "delivered")
+
+    if is_finished_production and not job.completed_at:
         job.completed_at = timezone.now()
         if not job.stock_booked:
             record_stock_movement(
@@ -118,10 +167,50 @@ def move_production_job(job: ProductionJob, target_stage: ProductionStage, user=
                 user=user,
             )
             job.stock_booked = True
-        if job.order_id and job.order and job.order.status in ("new", "paid", "in_production"):
+
+    if job.order_id and job.order:
+        if role == "production" and job.order.status in ("new", "paid"):
+            job.order.status = "in_production"
+            job.order.save(update_fields=["status"])
+        elif (role == "packing" or (target_stage.is_done_stage and role not in ("shipped", "delivered"))) and job.order.status in ("new", "paid", "in_production"):
             job.order.status = "ready_to_ship"
             job.order.save(update_fields=["status"])
+        elif role == "shipped":
+            shipment = job.order.shipments.order_by("-created_at").first()
+            if shipment:
+                if carrier:
+                    shipment.carrier = carrier[:80]
+                if tracking_number:
+                    shipment.tracking_number = tracking_number[:120]
+                shipment.status = "shipped"
+                if not shipment.shipped_at:
+                    shipment.shipped_at = timezone.now()
+                shipment.save(update_fields=["carrier", "tracking_number", "status", "shipped_at"])
+            else:
+                Shipment.objects.create(
+                    order=job.order,
+                    carrier=(carrier or "DHL").strip()[:80],
+                    tracking_number=(tracking_number or "").strip()[:120],
+                    status="shipped",
+                    shipped_at=timezone.now(),
+                    notes=f"Versendet aus Kanban ({job.job_number})",
+                )
+            if job.order.status != "completed":
+                job.order.status = "shipped"
+                job.order.save(update_fields=["status"])
+        elif role == "delivered":
+            shipment = job.order.shipments.order_by("-created_at").first()
+            if shipment and shipment.status != "delivered":
+                shipment.status = "delivered"
+                shipment.save(update_fields=["status"])
+            job.order.status = "completed"
+            job.order.save(update_fields=["status"])
+
     job.save(update_fields=["stage", "completed_at", "stock_booked"])
+
+    if ordered_ids:
+        for idx, jid in enumerate(ordered_ids, start=1):
+            ProductionJob.objects.filter(pk=jid, stage=target_stage).update(position=idx * 10)
     return job
 
 

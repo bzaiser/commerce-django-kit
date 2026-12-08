@@ -1,0 +1,40 @@
+{% extends "design_studio/layouts/base.html" %}
+{% block title %}Versandlabel {{ order.order_number }}{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3 d-print-none">
+    <a href="{% url 'commerce_kit:orders' %}" class="btn btn-sm btn-outline-secondary rounded-pill"><i class="bi bi-arrow-left me-1"></i>Zurück zu Aufträgen</a>
+    <button type="button" onclick="window.print()" class="btn btn-sm btn-primary rounded-pill"><i class="bi bi-printer me-1"></i>Versandlabel drucken</button>
+</div>
+
+<div class="card border-2 border-dark shadow-sm mx-auto" style="max-width: 440px;">
+    <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center py-2">
+        <span class="fw-bold fs-5">{{ shipment.carrier|default:"DHL" }} PAKET</span>
+        <span class="font-monospace small">{{ order.order_number }}</span>
+    </div>
+    <div class="card-body p-3">
+        <div class="small text-muted border-bottom pb-2 mb-3">
+            <strong>Absender:</strong> {{ cfg.sender_name|default:cfg.shop_title }}
+            {% if cfg.sender_address %} · {{ cfg.sender_address|linebreaksbr }}{% endif %}
+        </div>
+
+        <div class="mb-3">
+            <div class="small text-uppercase text-muted fw-semibold">Empfänger</div>
+            <div class="fs-5 fw-bold">{{ order.customer_name }}</div>
+            <div style="white-space: pre-line;">{{ order.shipping_address|default:"(Keine Lieferadresse hinterlegt)" }}</div>
+        </div>
+
+        <div class="border-top border-bottom py-2 mb-3 small">
+            <div class="fw-semibold mb-1">Packinhalt:</div>
+            {% for item in order.items.all %}
+            <div>{{ item.quantity }}× {{ item.product_title }}{% if item.sku %} ({{ item.sku }}){% endif %}</div>
+            {% endfor %}
+        </div>
+
+        <div class="text-center py-2 bg-body-tertiary rounded border">
+            <div class="small text-muted">Sendungsnummer / Referenz</div>
+            <div class="font-monospace fw-bold fs-6">{{ shipment.tracking_number|default:order.order_number }}</div>
+            <div class="small text-muted mt-1">{{ order.created_at|date:"d.m.Y" }}</div>
+        </div>
+    </div>
+</div>
+{% endblock %}

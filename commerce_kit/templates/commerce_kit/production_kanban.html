@@ -1,9 +1,79 @@
 {% extends "design_studio/layouts/base.html" %}
 {% load static %}
-{% block title %}Produktion (Kanban){% endblock %}
+{% block title %}Produktion &amp; Versand (Kanban){% endblock %}
 {% block content %}
 {% include "commerce_kit/includes/_commerce_tabs.html" %}
 <div class="ds-tab-panel">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div class="small text-muted">
+            <i class="bi bi-arrows-move me-1"></i>Karten per Drag &amp; Drop oder Pfeil-Button durch Fertigung &amp; Versand schieben.
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            {% if show_archive %}
+            <a href="{% url 'commerce_kit:production' %}" class="btn btn-sm btn-outline-secondary rounded-pill">
+                <i class="bi bi-archive me-1"></i>Archiv ausblenden
+            </a>
+            {% else %}
+            <a href="{% url 'commerce_kit:production' %}?archive=1" class="btn btn-sm btn-outline-secondary rounded-pill">
+                <i class="bi bi-archive me-1"></i>Geliefert / Archiv ({{ archived_count }})
+            </a>
+            {% endif %}
+            <button type="button" class="btn btn-sm btn-outline-primary rounded-pill" data-bs-toggle="collapse" data-bs-target="#kanbanStageManager">
+                <i class="bi bi-layout-three-columns me-1"></i>Spalten verwalten
+            </button>
+        </div>
+    </div>
+
+    <div class="collapse mb-3" id="kanbanStageManager">
+        <div class="card shadow-sm">
+            <div class="card-header fw-bold"><i class="bi bi-layout-three-columns me-1 text-primary"></i>Kanban-Spalten verwalten</div>
+            <div class="card-body">
+                <form method="post" class="row g-2 align-items-end mb-3">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="create_stage">
+                    <div class="col-md-4">
+                        <label class="form-label small">Neue Spalte (z. B. NFC Codiert, Lieferant)</label>
+                        <input type="text" name="name" class="form-control form-control-sm" placeholder="Spaltenname" required>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small">Workflow-Rolle</label>
+                        <select name="stage_role" class="form-select form-select-sm">
+                            {% for rk, rl in stage_role_choices %}
+                            <option value="{{ rk }}" {% if rk == 'custom' %}selected{% endif %}>{{ rl }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small">Farb-State (1–8)</label>
+                        <input type="number" min="1" max="8" name="color_state" class="form-control form-control-sm" value="1">
+                    </div>
+                    <div class="col-md-2">
+                        <div class="form-check">
+                            <input type="checkbox" name="is_done_stage" id="newStageDone" class="form-check-input">
+                            <label class="form-check-label small" for="newStageDone">Lagerzugang buchen</label>
+                        </div>
+                    </div>
+                    <div class="col-md-1">
+                        <button type="submit" class="btn btn-sm btn-primary w-100 rounded-pill">+</button>
+                    </div>
+                </form>
+                <div class="d-flex flex-wrap gap-2">
+                    {% for st in all_stages %}
+                    <div class="badge bg-body-secondary text-body border d-inline-flex align-items-center gap-2 px-2 py-1">
+                        <span>{{ st.name }} <span class="text-muted">({{ st.get_stage_role_display }})</span></span>
+                        <form method="post" class="d-inline m-0">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="delete_stage">
+                            <input type="hidden" name="stage_id" value="{{ st.id }}">
+                            <button type="submit" class="btn btn-link btn-sm p-0 text-danger text-decoration-none" title="Leere Spalte löschen">&times;</button>
+                        </form>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+
     <div class="card shadow-sm mb-3">
         <div class="card-header fw-bold"><i class="bi bi-plus-circle me-1 text-primary"></i>Neuer Fertigungsauftrag</div>
         <form method="post" class="card-body row g-2 align-items-end">
@@ -33,26 +103,79 @@
         </form>
     </div>
 
-    <div class="row g-3">
+    <div class="d-flex gap-3 overflow-x-auto pb-2">
         {% for col in columns %}
-        <div class="col-12 col-md-6 col-xl-3">
+        <div class="flex-shrink-0" style="width: 280px;">
             <div class="card shadow-sm h-100">
                 <div class="card-header fw-bold d-flex justify-content-between align-items-center" style="border-top: 3px solid var(--theme-state-{{ col.stage.color_state }}, var(--app-primary));">
-                    <span>{{ col.stage.name }}{% if col.stage.is_done_stage %} ✓{% endif %}</span>
+                    <span>
+                        {% if col.stage.stage_role == 'shipped' %}<i class="bi bi-truck me-1"></i>
+                        {% elif col.stage.stage_role == 'packing' %}<i class="bi bi-box-seam me-1"></i>
+                        {% elif col.stage.stage_role == 'delivered' %}<i class="bi bi-check2-all me-1"></i>
+                        {% endif %}
+                        {{ col.stage.name }}
+                    </span>
                     <span class="badge bg-body-secondary text-body border">{{ col.jobs|length }}</span>
                 </div>
-                <div class="card-body p-2 d-flex flex-column gap-2 commerce-kanban-col" data-stage-id="{{ col.stage.id }}" style="min-height: 220px;">
+                <div class="card-body p-2 d-flex flex-column gap-2 commerce-kanban-col"
+                     data-stage-id="{{ col.stage.id }}"
+                     data-stage-role="{{ col.stage.stage_role }}"
+                     style="min-height: 260px;">
                     {% for job in col.jobs %}
-                    <div class="card border shadow-sm p-2 small commerce-kanban-card" data-job-id="{{ job.id }}" style="cursor: grab;">
+                    {% with latest_ship=job.order.shipments.first %}
+                    <div class="card border shadow-sm p-2 small commerce-kanban-card"
+                         data-job-id="{{ job.id }}"
+                         data-job-number="{{ job.job_number }}"
+                         data-has-order="{% if job.order %}1{% else %}0{% endif %}"
+                         data-has-tracking="{% if latest_ship and latest_ship.tracking_number %}1{% else %}0{% endif %}"
+                         style="cursor: grab;">
                         <div class="d-flex justify-content-between align-items-center mb-1">
                             <span class="font-monospace fw-semibold text-primary">{{ job.job_number }}</span>
                             <span class="badge {% if job.priority == 'urgent' %}text-bg-danger{% elif job.priority == 'high' %}text-bg-warning{% else %}bg-body-secondary text-body border{% endif %}">{{ job.quantity }}×</span>
                         </div>
                         <div class="fw-semibold">{{ job.product.title }}</div>
-                        {% if job.order %}<div class="text-muted"><i class="bi bi-bag me-1"></i>{{ job.order.order_number }}</div>{% endif %}
-                        {% if job.due_date %}<div class="text-muted"><i class="bi bi-calendar-event me-1"></i>{{ job.due_date|date:"d.m.Y" }}</div>{% endif %}
-                        {% if job.stock_booked %}<div class="text-success"><i class="bi bi-check-circle me-1"></i>Im Lager verbucht</div>{% endif %}
+                        {% if job.order %}
+                        <div class="text-muted mt-1">
+                            <i class="bi bi-bag me-1"></i>{{ job.order.order_number }} · {{ job.order.customer_name }}
+                        </div>
+                        {% if latest_ship %}
+                        <div class="text-info">
+                            <i class="bi bi-truck me-1"></i>{{ latest_ship.carrier }}{% if latest_ship.tracking_number %}: <span class="font-monospace">{{ latest_ship.tracking_number }}</span>{% endif %}
+                        </div>
+                        {% endif %}
+                        <div class="d-flex gap-1 mt-1">
+                            <a href="{% url 'commerce_kit:order_invoice' job.order.id %}" target="_blank" class="btn btn-outline-secondary btn-sm py-0 px-2" title="Rechnung drucken"><i class="bi bi-receipt"></i></a>
+                            <a href="{% url 'commerce_kit:order_label' job.order.id %}" target="_blank" class="btn btn-outline-secondary btn-sm py-0 px-2" title="Versandlabel drucken"><i class="bi bi-upc-scan"></i></a>
+                        </div>
+                        {% endif %}
+                        {% if job.due_date %}<div class="text-muted mt-1"><i class="bi bi-calendar-event me-1"></i>{{ job.due_date|date:"d.m.Y" }}</div>{% endif %}
+                        {% if job.stock_booked %}<div class="text-success mt-1"><i class="bi bi-check-circle me-1"></i>Im Lager verbucht</div>{% endif %}
+
+                        {% if col.next_stage %}
+                        <div class="mt-2 pt-2 border-top">
+                            {% if col.next_stage.stage_role == 'shipped' and job.order %}
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-primary w-100 py-0 rounded-pill commerce-ship-trigger"
+                                    data-job-id="{{ job.id }}"
+                                    data-job-number="{{ job.job_number }}"
+                                    data-stage-id="{{ col.next_stage.id }}">
+                                <i class="bi bi-truck me-1"></i>{{ col.next_stage.name }} &rarr;
+                            </button>
+                            {% else %}
+                            <form method="post" class="m-0">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="advance_job">
+                                <input type="hidden" name="job_id" value="{{ job.id }}">
+                                <input type="hidden" name="target_stage_id" value="{{ col.next_stage.id }}">
+                                <button type="submit" class="btn btn-sm btn-outline-secondary w-100 py-0 rounded-pill">
+                                    {{ col.next_stage.name }} &rarr;
+                                </button>
+                            </form>
+                            {% endif %}
+                        </div>
+                        {% endif %}
                     </div>
+                    {% endwith %}
                     {% endfor %}
                 </div>
             </div>
@@ -60,23 +183,124 @@
         {% endfor %}
     </div>
 </div>
+{% endblock %}
+
+{% block modals %}
+<div class="modal fade" id="commerceShipModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-truck me-2 text-primary"></i>Sendung erfassen (<span id="shipModalJobNum"></span>)</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+            </div>
+            <div class="modal-body">
+                <div class="mb-2">
+                    <label class="form-label small fw-semibold">Versanddienstleister</label>
+                    <input type="text" id="shipModalCarrier" class="form-control form-control-sm" value="DHL">
+                </div>
+                <div class="mb-2">
+                    <label class="form-label small fw-semibold">Tracking-Nummer (optional)</label>
+                    <input type="text" id="shipModalTracking" class="form-control form-control-sm" placeholder="z. B. 00340434161094042557">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill" id="shipModalCancelBtn" data-bs-dismiss="modal">Abbrechen</button>
+                <button type="button" class="btn btn-sm btn-primary rounded-pill" id="shipModalConfirmBtn"><i class="bi bi-check2 me-1"></i>Als versendet markieren</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{% static 'design_studio/vendor/sortable/Sortable.min.js' %}"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-    if (typeof Sortable === 'undefined') return;
     var csrf = document.querySelector('[name="csrfmiddlewaretoken"]')?.value || '';
+    var moveUrl = '{% url "commerce_kit:production_move" %}';
+    var modalEl = document.getElementById('commerceShipModal');
+    var shipModal = (modalEl && typeof bootstrap !== 'undefined') ? new bootstrap.Modal(modalEl) : null;
+    var pendingMove = null;
+
+    function sendMove(payload) {
+        return fetch(moveUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
+            body: JSON.stringify(payload)
+        }).then(function (r) {
+            if (r.ok) window.location.reload();
+        });
+    }
+
+    function openShipModal(jobId, jobNum, stageId, orderedIds) {
+        pendingMove = { job_id: jobId, stage_id: stageId, ordered_ids: orderedIds || [] };
+        document.getElementById('shipModalJobNum').textContent = jobNum || ('#' + jobId);
+        document.getElementById('shipModalTracking').value = '';
+        if (shipModal) {
+            shipModal.show();
+        } else {
+            sendMove(pendingMove);
+        }
+    }
+
+    var confirmBtn = document.getElementById('shipModalConfirmBtn');
+    if (confirmBtn) {
+        confirmBtn.addEventListener('click', function () {
+            if (!pendingMove) return;
+            pendingMove.carrier = document.getElementById('shipModalCarrier').value || 'DHL';
+            pendingMove.tracking_number = document.getElementById('shipModalTracking').value || '';
+            var p = pendingMove;
+            pendingMove = null;
+            if (shipModal) shipModal.hide();
+            sendMove(p);
+        });
+    }
+
+    if (modalEl) {
+        modalEl.addEventListener('hidden.bs.modal', function () {
+            if (pendingMove) {
+                pendingMove = null;
+                window.location.reload();
+            }
+        });
+    }
+
+    document.querySelectorAll('.commerce-ship-trigger').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            openShipModal(
+                btn.getAttribute('data-job-id'),
+                btn.getAttribute('data-job-number'),
+                btn.getAttribute('data-stage-id'),
+                []
+            );
+        });
+    });
+
+    if (typeof Sortable === 'undefined') return;
     document.querySelectorAll('.commerce-kanban-col').forEach(function (col) {
         new Sortable(col, {
             group: 'commerce-production',
             animation: 150,
+            ghostClass: 'opacity-50',
+            filter: 'a, button, input, select, form',
+            preventOnFilter: false,
             onEnd: function (evt) {
+                if (evt.from === evt.to && evt.oldIndex === evt.newIndex) return;
                 var jobId = evt.item.getAttribute('data-job-id');
+                var jobNum = evt.item.getAttribute('data-job-number');
                 var stageId = evt.to.getAttribute('data-stage-id');
+                var stageRole = evt.to.getAttribute('data-stage-role');
+                var hasOrder = evt.item.getAttribute('data-has-order') === '1';
+                var hasTracking = evt.item.getAttribute('data-has-tracking') === '1';
                 if (!jobId || !stageId) return;
-                fetch('{% url "commerce_kit:production_move" %}', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
-                    body: JSON.stringify({ job_id: jobId, stage_id: stageId })
-                }).then(function (r) { if (r.ok) window.location.reload(); });
+                var orderedIds = Array.from(evt.to.querySelectorAll('.commerce-kanban-card')).map(function (el) {
+                    return el.getAttribute('data-job-id');
+                });
+                if (stageRole === 'shipped' && hasOrder && !hasTracking && evt.from !== evt.to) {
+                    openShipModal(jobId, jobNum, stageId, orderedIds);
+                    return;
+                }
+                sendMove({ job_id: jobId, stage_id: stageId, ordered_ids: orderedIds });
             }
         });
     });

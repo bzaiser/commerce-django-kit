@@ -191,13 +191,38 @@ def production_kanban_view(request):
             sname = (request.POST.get("name") or "").strip()[:80]
             if sname:
                 pos = (ProductionStage.objects.order_by("-position").values_list("position", flat=True).first() or 0) + 10
+                role = request.POST.get("stage_role")
+                if role not in dict(ProductionStage.ROLE_CHOICES):
+                    role = "custom"
                 ProductionStage.objects.create(
                     name=sname,
                     color_state=max(1, min(8, int(request.POST.get("color_state") or 1))),
                     position=pos,
-                    is_done_stage=bool(request.POST.get("is_done_stage")),
+                    stage_role=role,
+                    is_done_stage=bool(request.POST.get("is_done_stage")) or role == "packing",
                 )
                 messages.success(request, f"Kanban-Spalte „{sname}“ angelegt.")
+            return redirect("commerce_kit:production")
+        if action == "delete_stage":
+            st = get_object_or_404(ProductionStage, pk=request.POST.get("stage_id"))
+            if st.jobs.exists():
+                messages.error(request, f"Spalte „{st.name}“ enthält noch Aufträge und kann nicht gelöscht werden.")
+            else:
+                st.delete()
+                messages.success(request, f"Kanban-Spalte „{st.name}“ gelöscht.")
+            return redirect("commerce_kit:production")
+        if action == "advance_job":
+            job = get_object_or_404(ProductionJob.objects.select_related("product", "order", "stage"), pk=request.POST.get("job_id"))
+            stage_id = request.POST.get("target_stage_id")
+            target = get_object_or_404(ProductionStage, pk=stage_id)
+            move_production_job(
+                job,
+                target,
+                user=request.user,
+                carrier=(request.POST.get("carrier") or "").strip(),
+                tracking_number=(request.POST.get("tracking_number") or "").strip(),
+            )
+            messages.success(request, f"{job.job_number} → {target.name}.")
             return redirect("commerce_kit:production")
 
         prod = get_object_or_404(Product, pk=request.POST.get("product_id"))
@@ -218,14 +243,29 @@ def production_kanban_view(request):
         messages.success(request, f"Fertigungsauftrag für „{prod.title}“ angelegt.")
         return redirect("commerce_kit:production")
 
+    show_archive = request.GET.get("archive") == "1"
+    visible_stages = [st for st in stages if show_archive or st.stage_role != "delivered"]
     columns = []
-    for st in stages:
-        jobs = list(ProductionJob.objects.filter(stage=st).select_related("product", "order"))
-        columns.append({"stage": st, "jobs": jobs})
+    for idx, st in enumerate(stages):
+        if st not in visible_stages:
+            continue
+        next_stage = stages[idx + 1] if idx + 1 < len(stages) else None
+        jobs = list(
+            ProductionJob.objects.filter(stage=st)
+            .select_related("product", "order")
+            .prefetch_related("order__shipments")
+        )
+        columns.append({"stage": st, "jobs": jobs, "next_stage": next_stage})
+
+    archived_count = ProductionJob.objects.filter(stage__stage_role="delivered").count()
 
     ctx = _base_ctx("production")
     ctx.update({
         "columns": columns,
+        "all_stages": stages,
+        "show_archive": show_archive,
+        "archived_count": archived_count,
+        "stage_role_choices": ProductionStage.ROLE_CHOICES,
         "products": Product.objects.filter(is_active=True),
         "open_orders": Order.objects.exclude(status__in=("completed", "cancelled"))[:60],
         "priority_choices": ProductionJob.PRIORITY_CHOICES,
@@ -242,8 +282,24 @@ def production_move_view(request):
         payload = request.POST
     job = get_object_or_404(ProductionJob.objects.select_related("product", "order"), pk=payload.get("job_id"))
     stage = get_object_or_404(ProductionStage, pk=payload.get("stage_id"))
-    move_production_job(job, stage, user=request.user)
-    return JsonResponse({"ok": True, "job_id": job.id, "stage_id": stage.id, "stock_booked": job.stock_booked})
+    raw_ids = payload.get("ordered_ids") or []
+    ordered_ids = [int(x) for x in raw_ids if str(x).isdigit()] if isinstance(raw_ids, list) else None
+    move_production_job(
+        job,
+        stage,
+        user=request.user,
+        carrier=(payload.get("carrier") or "").strip(),
+        tracking_number=(payload.get("tracking_number") or "").strip(),
+        ordered_ids=ordered_ids,
+    )
+    return JsonResponse({
+        "ok": True,
+        "job_id": job.id,
+        "stage_id": stage.id,
+        "stage_role": stage.stage_role,
+        "stock_booked": job.stock_booked,
+        "order_status": job.order.status if job.order_id and job.order else "",
+    })
 
 
 @login_required
@@ -322,6 +378,68 @@ def order_to_finance_view(request, pk):
     return redirect("commerce_kit:orders")
 
 
+@login_required
+@require_POST
+def order_to_production_view(request, pk):
+    order = get_object_or_404(Order.objects.prefetch_related("items__product"), pk=pk)
+    stages = seed_default_stages()
+    first_stage = stages[0]
+    created = 0
+    for item in order.items.all():
+        if not item.product_id:
+            continue
+        if ProductionJob.objects.filter(order=order, product_id=item.product_id).exists():
+            continue
+        ProductionJob.objects.create(
+            job_number=next_commerce_number("PROD", ProductionJob, "job_number"),
+            product=item.product,
+            stage=first_stage,
+            order=order,
+            quantity=item.quantity,
+            priority="normal",
+            notes=f"Aus Auftrag {order.order_number}",
+        )
+        created += 1
+    if created:
+        if order.status in ("new", "paid"):
+            order.status = "in_production"
+            order.save(update_fields=["status"])
+        messages.success(request, f"{created} Fertigungsauftrag/-aufträge für {order.order_number} im Kanban angelegt.")
+    else:
+        messages.info(request, f"Für {order.order_number} existieren bereits Fertigungsaufträge.")
+    return redirect("commerce_kit:production")
+
+
+@login_required
+def order_invoice_view(request, pk):
+    order = get_object_or_404(Order.objects.prefetch_related("items", "shipments"), pk=pk)
+    cfg = CommerceSettings.get_solo()
+    vat_rate = cfg.default_vat_rate or Decimal("19.00")
+    factor = Decimal("1.00") + (vat_rate / Decimal("100.00"))
+    net_total = (order.total_gross / factor).quantize(Decimal("0.01")) if factor else order.total_gross
+    vat_amount = (order.total_gross - net_total).quantize(Decimal("0.01"))
+    ctx = _base_ctx("orders")
+    ctx.update({
+        "order": order,
+        "vat_rate": vat_rate,
+        "net_total": net_total,
+        "vat_amount": vat_amount,
+    })
+    return render(request, "commerce_kit/invoice.html", ctx)
+
+
+@login_required
+def order_shipping_label_view(request, pk):
+    order = get_object_or_404(Order.objects.prefetch_related("items", "shipments"), pk=pk)
+    shipment = order.shipments.order_by("-created_at").first()
+    ctx = _base_ctx("orders")
+    ctx.update({
+        "order": order,
+        "shipment": shipment,
+    })
+    return render(request, "commerce_kit/shipping_label.html", ctx)
+
+
 def public_shop_view(request):
     cfg = CommerceSettings.get_solo()
     if not cfg.enable_shop:
@@ -375,6 +493,11 @@ def settings_view(request):
         cfg.enable_production = bool(request.POST.get("enable_production"))
         cfg.enable_shipping = bool(request.POST.get("enable_shipping"))
         cfg.enable_shop = bool(request.POST.get("enable_shop"))
+        cfg.sender_name = (request.POST.get("sender_name") or "").strip()[:160]
+        cfg.sender_address = (request.POST.get("sender_address") or "").strip()
+        cfg.sender_email = (request.POST.get("sender_email") or "").strip()
+        cfg.sender_phone = (request.POST.get("sender_phone") or "").strip()[:60]
+        cfg.tax_id = (request.POST.get("tax_id") or "").strip()[:64]
         cfg.save()
         messages.success(request, "Commerce-Einstellungen gespeichert.")
         return redirect("commerce_kit:settings")

@@ -47,6 +47,16 @@
                             </form>
                         </td>
                         <td class="text-end text-nowrap">
+                            <a href="{% url 'commerce_kit:order_invoice' o.id %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2 me-1" title="Rechnung drucken"><i class="bi bi-receipt"></i></a>
+                            {% if cfg.enable_shipping %}
+                            <a href="{% url 'commerce_kit:order_label' o.id %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2 me-1" title="Versandlabel drucken"><i class="bi bi-upc-scan"></i></a>
+                            {% endif %}
+                            {% if cfg.enable_production %}
+                            <form method="post" action="{% url 'commerce_kit:order_to_production' o.id %}" class="d-inline me-1">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-sm btn-outline-info rounded-pill py-0 px-2" title="In Produktion / Kanban geben"><i class="bi bi-kanban"></i></button>
+                            </form>
+                            {% endif %}
                             {% if cfg.enable_shipping %}
                             <form method="post" class="d-inline-flex gap-1 align-items-center me-1">
                                 {% csrf_token %}

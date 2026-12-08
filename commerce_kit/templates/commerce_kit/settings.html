@@ -21,6 +21,17 @@
                 <div class="form-check form-switch"><input type="checkbox" name="enable_shipping" id="mShip" class="form-check-input" {% if cfg.enable_shipping %}checked{% endif %}><label class="form-check-label small fw-semibold" for="mShip">Versand &amp; Tracking</label></div>
                 <div class="form-check form-switch"><input type="checkbox" name="enable_shop" id="mShop" class="form-check-input" {% if cfg.enable_shop %}checked{% endif %}><label class="form-check-label small fw-semibold" for="mShop">Öffentlicher Shop (/commerce/shop/)</label></div>
             </div>
+
+            <div class="col-12 border-top pt-3">
+                <div class="fw-semibold small mb-2"><i class="bi bi-building me-1 text-primary"></i>Absender- &amp; Rechnungsdaten (für Rechnung &amp; Versandlabel)</div>
+                <div class="row g-2">
+                    <div class="col-md-4"><label class="form-label small">Absender / Firma</label><input type="text" name="sender_name" class="form-control form-control-sm" value="{{ cfg.sender_name }}" placeholder="{{ cfg.shop_title }}"></div>
+                    <div class="col-md-4"><label class="form-label small">E-Mail</label><input type="email" name="sender_email" class="form-control form-control-sm" value="{{ cfg.sender_email }}"></div>
+                    <div class="col-md-2"><label class="form-label small">Telefon</label><input type="text" name="sender_phone" class="form-control form-control-sm" value="{{ cfg.sender_phone }}"></div>
+                    <div class="col-md-2"><label class="form-label small">USt-IdNr. / StNr.</label><input type="text" name="tax_id" class="form-control form-control-sm" value="{{ cfg.tax_id }}"></div>
+                    <div class="col-12"><label class="form-label small">Anschrift</label><textarea name="sender_address" rows="2" class="form-control form-control-sm" placeholder="Straße Hausnummer&#10;PLZ Ort">{{ cfg.sender_address }}</textarea></div>
+                </div>
+            </div>
         </div>
         <div class="card-footer text-end"><button type="submit" class="btn btn-primary btn-sm rounded-pill px-4">Speichern</button></div>
     </form>
