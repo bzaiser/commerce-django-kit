@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+from decimal import Decimal
+
+from .models import CommerceSettings, Product
+
+SESSION_CART_KEY = "commerce_cart"
+
+
+def _raw_cart(request) -> dict[str, int]:
+    raw = request.session.get(SESSION_CART_KEY)
+    if not isinstance(raw, dict):
+        return {}
+    cleaned: dict[str, int] = {}
+    for k, v in raw.items():
+        try:
+            pid = str(int(k))
+            qty = int(v)
+            if qty > 0:
+                cleaned[pid] = min(99, qty)
+        except (TypeError, ValueError):
+            continue
+    return cleaned
+
+
+def _save_cart(request, cart: dict[str, int]) -> None:
+    request.session[SESSION_CART_KEY] = cart
+    request.session.modified = True
+
+
+def cart_add(request, product_id: int, qty: int = 1) -> dict:
+    cart = _raw_cart(request)
+    key = str(int(product_id))
+    cart[key] = min(99, cart.get(key, 0) + max(1, int(qty)))
+    _save_cart(request, cart)
+    return get_cart_summary(request)
+
+
+def cart_set_qty(request, product_id: int, qty: int) -> dict:
+    cart = _raw_cart(request)
+    key = str(int(product_id))
+    q = int(qty)
+    if q <= 0:
+        cart.pop(key, None)
+    else:
+        cart[key] = min(99, q)
+    _save_cart(request, cart)
+    return get_cart_summary(request)
+
+
+def cart_remove(request, product_id: int) -> dict:
+    return cart_set_qty(request, product_id, 0)
+
+
+def cart_clear(request) -> None:
+    _save_cart(request, {})
+
+
+def get_cart_summary(request) -> dict:
+    cfg = CommerceSettings.get_solo()
+    cart = _raw_cart(request)
+    pids = [int(k) for k in cart.keys()]
+    products_by_id = {
+        p.id: p
+        for p in Product.objects.filter(id__in=pids, is_public=True, is_active=True).select_related("category")
+    }
+
+    items = []
+    subtotal = Decimal("0.00")
+    total_items = 0
+    for pid_str, qty in cart.items():
+        prod = products_by_id.get(int(pid_str))
+        if not prod:
+            continue
+        line_total = (prod.price_gross * qty).quantize(Decimal("0.01"))
+        subtotal += line_total
+        total_items += qty
+        color_hex = ""
+        try:
+            if hasattr(prod, "mood_profile") and prod.mood_profile:
+                color_hex = prod.mood_profile.color_hex or ""
+        except Exception:
+            color_hex = ""
+        items.append({
+            "product": prod,
+            "product_id": prod.id,
+            "title": prod.title,
+            "sku": prod.sku,
+            "qty": qty,
+            "unit_price": prod.price_gross,
+            "line_total": line_total,
+            "color_hex": color_hex,
+        })
+
+    if not items or not cfg.enable_shipping:
+        shipping_cost = Decimal("0.00")
+    elif cfg.free_shipping_from and subtotal >= cfg.free_shipping_from:
+        shipping_cost = Decimal("0.00")
+    else:
+        shipping_cost = cfg.default_shipping_cost
+
+    free_remaining = Decimal("0.00")
+    if items and cfg.enable_shipping and cfg.free_shipping_from and subtotal < cfg.free_shipping_from:
+        free_remaining = (cfg.free_shipping_from - subtotal).quantize(Decimal("0.01"))
+
+    total_gross = (subtotal + shipping_cost).quantize(Decimal("0.01"))
+    return {
+        "items": items,
+        "total_items": total_items,
+        "subtotal": subtotal,
+        "shipping_cost": shipping_cost,
+        "free_shipping_from": cfg.free_shipping_from,
+        "free_shipping_remaining": free_remaining,
+        "total_gross": total_gross,
+        "currency": cfg.currency_symbol or "€",
+        "enable_shipping": cfg.enable_shipping,
+    }
+
+
+def serialize_cart_summary(summary: dict) -> dict:
+    return {
+        "total_items": summary["total_items"],
+        "subtotal": f"{summary['subtotal']:.2f}",
+        "shipping_cost": f"{summary['shipping_cost']:.2f}",
+        "free_shipping_remaining": f"{summary['free_shipping_remaining']:.2f}",
+        "total_gross": f"{summary['total_gross']:.2f}",
+        "currency": summary["currency"],
+        "enable_shipping": summary["enable_shipping"],
+        "items": [
+            {
+                "product_id": it["product_id"],
+                "title": it["title"],
+                "sku": it["sku"],
+                "qty": it["qty"],
+                "unit_price": f"{it['unit_price']:.2f}",
+                "line_total": f"{it['line_total']:.2f}",
+                "color_hex": it["color_hex"],
+            }
+            for it in summary["items"]
+        ],
+    }

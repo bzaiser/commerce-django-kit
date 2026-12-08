@@ -10,6 +10,14 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
+from .cart import (
+    cart_add,
+    cart_clear,
+    cart_remove,
+    cart_set_qty,
+    get_cart_summary,
+    serialize_cart_summary,
+)
 from .models import (
     CommerceSettings,
     Order,
@@ -482,6 +490,109 @@ def public_shop_view(request):
 
     products = Product.objects.filter(is_public=True, is_active=True).select_related("category")
     return render(request, "commerce_kit/shop.html", {"cfg": cfg, "products": products})
+
+
+def _wants_json(request) -> bool:
+    return (
+        request.headers.get("X-Requested-With") == "XMLHttpRequest"
+        or "application/json" in (request.headers.get("Accept") or "")
+    )
+
+
+def cart_summary_view(request):
+    return JsonResponse({"ok": True, "cart": serialize_cart_summary(get_cart_summary(request))})
+
+
+@require_POST
+def cart_add_view(request, product_id):
+    get_object_or_404(Product, pk=product_id, is_public=True, is_active=True)
+    try:
+        qty = max(1, min(99, int(request.POST.get("quantity") or 1)))
+    except (TypeError, ValueError):
+        qty = 1
+    summary = cart_add(request, product_id, qty=qty)
+    if _wants_json(request):
+        return JsonResponse({"ok": True, "cart": serialize_cart_summary(summary)})
+    raw_next = (request.POST.get("next") or "").strip()
+    if raw_next and url_has_allowed_host_and_scheme(raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return redirect(raw_next)
+    return redirect("commerce_kit:shop")
+
+
+@require_POST
+def cart_update_view(request, product_id):
+    try:
+        qty = int(request.POST.get("quantity") or 0)
+    except (TypeError, ValueError):
+        qty = 0
+    summary = cart_set_qty(request, product_id, qty)
+    if _wants_json(request):
+        return JsonResponse({"ok": True, "cart": serialize_cart_summary(summary)})
+    raw_next = (request.POST.get("next") or "").strip()
+    if raw_next and url_has_allowed_host_and_scheme(raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return redirect(raw_next)
+    return redirect("commerce_kit:shop")
+
+
+@require_POST
+def cart_remove_view(request, product_id):
+    summary = cart_remove(request, product_id)
+    if _wants_json(request):
+        return JsonResponse({"ok": True, "cart": serialize_cart_summary(summary)})
+    raw_next = (request.POST.get("next") or "").strip()
+    if raw_next and url_has_allowed_host_and_scheme(raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return redirect(raw_next)
+    return redirect("commerce_kit:shop")
+
+
+@require_POST
+def checkout_submit_view(request):
+    cfg = CommerceSettings.get_solo()
+    if not cfg.enable_shop:
+        return HttpResponse("Shop ist derzeit deaktiviert.", status=404)
+    raw_next = (request.POST.get("next") or "").strip()
+    next_ok = (
+        raw_next
+        if raw_next and url_has_allowed_host_and_scheme(raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure())
+        else ""
+    )
+    summary = get_cart_summary(request)
+    if not summary["items"]:
+        messages.error(request, "Ihr Warenkorb ist leer.")
+        return redirect(next_ok or "commerce_kit:shop")
+
+    cname = (request.POST.get("customer_name") or "").strip()[:160]
+    cemail = (request.POST.get("customer_email") or "").strip()
+    addr = (request.POST.get("shipping_address") or "").strip()
+    notes = (request.POST.get("notes") or "").strip()
+    if not cname or not cemail:
+        messages.error(request, "Bitte Name und E-Mail angeben.")
+        return redirect(next_ok or "commerce_kit:shop")
+
+    order = Order.objects.create(
+        order_number=next_commerce_number("SHOP", Order, "order_number"),
+        customer_name=cname,
+        customer_email=cemail,
+        shipping_address=addr,
+        shipping_cost=summary["shipping_cost"],
+        notes=notes,
+    )
+    for it in summary["items"]:
+        OrderItem.objects.create(
+            order=order,
+            product=it["product"],
+            product_title=it["title"],
+            sku=it["sku"],
+            quantity=it["qty"],
+            unit_price=it["unit_price"],
+        )
+    order.recalculate_total()
+    cart_clear(request)
+    messages.success(request, f"Vielen Dank! Ihre Bestellung {order.order_number} ist eingegangen.")
+    if next_ok:
+        sep = "&" if "?" in next_ok else "?"
+        return redirect(f"{next_ok}{sep}done={order.order_number}")
+    return redirect("commerce_kit:shop")
 
 
 @login_required

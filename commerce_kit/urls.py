@@ -17,5 +17,10 @@ urlpatterns = [
     path("orders/<int:pk>/label/", views.order_shipping_label_view, name="order_label"),
     path("orders/<int:pk>/to-production/", views.order_to_production_view, name="order_to_production"),
     path("shop/", views.public_shop_view, name="shop"),
+    path("cart/summary/", views.cart_summary_view, name="cart_summary"),
+    path("cart/add/<int:product_id>/", views.cart_add_view, name="cart_add"),
+    path("cart/update/<int:product_id>/", views.cart_update_view, name="cart_update"),
+    path("cart/remove/<int:product_id>/", views.cart_remove_view, name="cart_remove"),
+    path("checkout/", views.checkout_submit_view, name="checkout_submit"),
     path("settings/", views.settings_view, name="settings"),
 ]
