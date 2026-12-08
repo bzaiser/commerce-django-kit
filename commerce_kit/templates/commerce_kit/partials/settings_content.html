@@ -1,0 +1,54 @@
+{% url 'site_kit:shop' as public_web_shop_url %}
+{% url 'site_kit:manage' as site_manage_url %}
+{% url 'commerce_kit:products' as commerce_products_url %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div class="small text-muted">
+        Verwalte Shop-Titel, Versandkosten, Absenderdaten und Sichtbarkeit des öffentlichen Web-Shops.
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        {% if public_web_shop_url and cfg.enable_shop %}
+        <a href="{{ public_web_shop_url }}" target="_blank" class="btn btn-sm btn-outline-primary rounded-pill px-3"><i class="bi bi-bag me-1"></i>Web-Shop öffnen</a>
+        {% endif %}
+        {% if commerce_products_url %}
+        <a href="{{ commerce_products_url }}" class="btn btn-sm btn-outline-secondary rounded-pill px-3"><i class="bi bi-box-seam me-1"></i>Produkte</a>
+        {% endif %}
+        {% if site_manage_url %}
+        <a href="{{ site_manage_url }}" class="btn btn-sm btn-outline-secondary rounded-pill px-3"><i class="bi bi-globe2 me-1"></i>Webseite</a>
+        {% endif %}
+    </div>
+</div>
+<form method="post" action="{% url 'commerce_kit:settings' %}" class="card shadow-sm">
+    {% csrf_token %}
+    {% if commerce_settings_next %}
+    <input type="hidden" name="next" value="{{ commerce_settings_next }}">
+    {% endif %}
+    <div class="card-header fw-bold"><i class="bi bi-sliders me-1 text-primary"></i>Aktive Module &amp; Shop-Einstellungen</div>
+    <div class="card-body row g-3">
+        <div class="col-md-5"><label class="form-label small fw-semibold">Shop-/Bereichstitel</label><input type="text" name="shop_title" class="form-control form-control-sm" value="{{ cfg.shop_title }}"></div>
+        <div class="col-md-2"><label class="form-label small fw-semibold">Währung</label><input type="text" name="currency_symbol" class="form-control form-control-sm" value="{{ cfg.currency_symbol }}"></div>
+        <div class="col-md-2"><label class="form-label small fw-semibold">Standard-MwSt. (%)</label><input type="text" name="default_vat_rate" class="form-control form-control-sm" value="{{ cfg.default_vat_rate }}"></div>
+        <div class="col-md-3"><label class="form-label small fw-semibold">Versandkosten ({{ cfg.currency_symbol }})</label><input type="text" name="default_shipping_cost" class="form-control form-control-sm" value="{{ cfg.default_shipping_cost }}"></div>
+        <div class="col-md-3"><label class="form-label small fw-semibold">Versandfrei ab ({{ cfg.currency_symbol }})</label><input type="text" name="free_shipping_from" class="form-control form-control-sm" value="{{ cfg.free_shipping_from|default:'' }}"></div>
+
+        <div class="col-12 border-top pt-3 d-flex flex-column gap-2">
+            <div class="form-check form-switch"><input type="checkbox" name="enable_inventory" id="mInv" class="form-check-input" {% if cfg.enable_inventory %}checked{% endif %}><label class="form-check-label small fw-semibold" for="mInv">Lager &amp; Bestandsbewegungen</label></div>
+            <div class="form-check form-switch"><input type="checkbox" name="enable_unit_tracking" id="mUnits" class="form-check-input" {% if cfg.enable_unit_tracking %}checked{% endif %}><label class="form-check-label small fw-semibold" for="mUnits">Einzelstück-Tracking (Seriennummern / NFC / QR / Unikate)</label></div>
+            <div class="form-check form-switch"><input type="checkbox" name="enable_production" id="mProd" class="form-check-input" {% if cfg.enable_production %}checked{% endif %}><label class="form-check-label small fw-semibold" for="mProd">Produktion &amp; Fertigungs-Kanban</label></div>
+            <div class="form-check form-switch"><input type="checkbox" name="enable_orders" id="mOrd" class="form-check-input" {% if cfg.enable_orders %}checked{% endif %}><label class="form-check-label small fw-semibold" for="mOrd">Aufträge &amp; Kundenbestellungen</label></div>
+            <div class="form-check form-switch"><input type="checkbox" name="enable_shipping" id="mShip" class="form-check-input" {% if cfg.enable_shipping %}checked{% endif %}><label class="form-check-label small fw-semibold" for="mShip">Versand &amp; Tracking</label></div>
+            <div class="form-check form-switch"><input type="checkbox" name="enable_shop" id="mShop" class="form-check-input" {% if cfg.enable_shop %}checked{% endif %}><label class="form-check-label small fw-semibold" for="mShop">Öffentlicher Shop (<code>/shop/</code> &amp; <code>/commerce/shop/</code>)</label></div>
+        </div>
+
+        <div class="col-12 border-top pt-3">
+            <div class="fw-semibold small mb-2"><i class="bi bi-building me-1 text-primary"></i>Absender- &amp; Rechnungsdaten (für Rechnung &amp; Versandlabel)</div>
+            <div class="row g-2">
+                <div class="col-md-4"><label class="form-label small">Absender / Firma</label><input type="text" name="sender_name" class="form-control form-control-sm" value="{{ cfg.sender_name }}" placeholder="{{ cfg.shop_title }}"></div>
+                <div class="col-md-4"><label class="form-label small">E-Mail</label><input type="email" name="sender_email" class="form-control form-control-sm" value="{{ cfg.sender_email }}"></div>
+                <div class="col-md-2"><label class="form-label small">Telefon</label><input type="text" name="sender_phone" class="form-control form-control-sm" value="{{ cfg.sender_phone }}"></div>
+                <div class="col-md-2"><label class="form-label small">USt-IdNr. / StNr.</label><input type="text" name="tax_id" class="form-control form-control-sm" value="{{ cfg.tax_id }}"></div>
+                <div class="col-12"><label class="form-label small">Anschrift</label><textarea name="sender_address" rows="2" class="form-control form-control-sm" placeholder="Straße Hausnummer&#10;PLZ Ort">{{ cfg.sender_address }}</textarea></div>
+            </div>
+        </div>
+    </div>
+    <div class="card-footer text-end"><button type="submit" class="btn btn-primary btn-sm rounded-pill px-4">Speichern</button></div>
+</form>

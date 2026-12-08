@@ -507,5 +507,8 @@ def settings_view(request):
         cfg.tax_id = (request.POST.get("tax_id") or "").strip()[:64]
         cfg.save()
         messages.success(request, "Commerce-Einstellungen gespeichert.")
+        raw_next = (request.POST.get("next") or "").strip()
+        if raw_next and url_has_allowed_host_and_scheme(raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+            return redirect(raw_next)
         return redirect("commerce_kit:settings")
     return render(request, "commerce_kit/settings.html", _base_ctx("settings"))
