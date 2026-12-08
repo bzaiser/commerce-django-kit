@@ -1,0 +1,50 @@
+{% extends "design_studio/layouts/base.html" %}
+{% block title %}Lager &amp; Bestand{% endblock %}
+{% block content %}
+{% include "commerce_kit/includes/_commerce_tabs.html" %}
+<div class="ds-tab-panel">
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-bold"><i class="bi bi-arrow-left-right me-1 text-primary"></i>Lagerbewegung buchen</div>
+        <form method="post" class="card-body row g-2 align-items-end">
+            {% csrf_token %}
+            <div class="col-md-4">
+                <label class="form-label small">Produkt</label>
+                <select name="product_id" class="form-select form-select-sm" required>
+                    {% for p in products %}<option value="{{ p.id }}">{{ p.title }} (Bestand: {{ p.stock_quantity }})</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small">Typ</label>
+                <select name="movement_type" class="form-select form-select-sm">
+                    {% for mk, ml in movement_choices %}<option value="{{ mk }}">{{ ml }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-2"><label class="form-label small">Menge</label><input type="number" name="quantity" class="form-control form-control-sm" value="1" required></div>
+            <div class="col-md-3"><label class="form-label small">Notiz</label><input type="text" name="note" class="form-control form-control-sm" placeholder="z. B. Lieferung / Inventur"></div>
+            <div class="col-md-1"><button type="submit" class="btn btn-sm btn-primary w-100 rounded-pill">OK</button></div>
+        </form>
+    </div>
+
+    <div class="card shadow-sm">
+        <div class="card-header fw-bold">Letzte Lagerbewegungen</div>
+        <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0">
+                <thead><tr><th>Datum</th><th>Produkt</th><th>Typ</th><th class="text-end">Menge</th><th>Notiz</th></tr></thead>
+                <tbody>
+                    {% for m in movements %}
+                    <tr>
+                        <td class="small text-muted">{{ m.created_at|date:"d.m.Y H:i" }}</td>
+                        <td class="fw-semibold">{{ m.product.title }}</td>
+                        <td class="small">{{ m.get_movement_type_display }}</td>
+                        <td class="text-end fw-bold {% if m.quantity > 0 %}text-success{% else %}text-danger{% endif %}">{% if m.quantity > 0 %}+{% endif %}{{ m.quantity }}</td>
+                        <td class="small text-muted">{{ m.note|default:"—" }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="5" class="text-center text-muted py-4">Noch keine Lagerbewegungen.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

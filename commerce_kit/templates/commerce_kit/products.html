@@ -1,0 +1,59 @@
+{% extends "design_studio/layouts/base.html" %}
+{% block title %}Produkte{% endblock %}
+{% block content %}
+{% include "commerce_kit/includes/_commerce_tabs.html" %}
+<div class="ds-tab-panel">
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-bold"><i class="bi bi-plus-circle me-1 text-primary"></i>Neues Produkt anlegen</div>
+        <form method="post" class="card-body row g-2 align-items-end">
+            {% csrf_token %}
+            <div class="col-md-3"><label class="form-label small">Produktname</label><input type="text" name="title" class="form-control form-control-sm" required></div>
+            <div class="col-md-2"><label class="form-label small">SKU / Artikel-Nr.</label><input type="text" name="sku" class="form-control form-control-sm"></div>
+            <div class="col-md-2">
+                <label class="form-label small">Kategorie</label>
+                <select name="category" class="form-select form-select-sm">
+                    <option value="">— Keine —</option>
+                    {% for c in categories %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-2"><label class="form-label small">Preis ({{ cfg.currency_symbol }})</label><input type="text" name="price_gross" class="form-control form-control-sm" placeholder="29.90"></div>
+            <div class="col-md-1"><label class="form-label small">Bestand</label><input type="number" name="stock_quantity" class="form-control form-control-sm" value="0"></div>
+            <div class="col-md-1"><label class="form-label small">Min.</label><input type="number" name="min_stock" class="form-control form-control-sm" value="0"></div>
+            <div class="col-md-1"><button type="submit" class="btn btn-sm btn-primary w-100 rounded-pill">+</button></div>
+            <div class="col-12 d-flex flex-wrap gap-3 small pt-1">
+                <label class="form-check-label"><input type="checkbox" name="is_public" value="1" class="form-check-input me-1" checked>Im Shop sichtbar</label>
+                <label class="form-check-label"><input type="checkbox" name="is_made_to_order" value="1" class="form-check-input me-1">Auftragsfertigung</label>
+                <label class="form-check-label"><input type="checkbox" name="track_units" value="1" class="form-check-input me-1">Einzelstück-Tracking (NFC/QR/SN)</label>
+            </div>
+        </form>
+    </div>
+
+    <div class="card shadow-sm">
+        <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0">
+                <thead><tr><th>Produkt</th><th>SKU</th><th>Kategorie</th><th class="text-end">Preis</th><th class="text-end">Bestand</th><th>Status</th><th class="text-end">Aktion</th></tr></thead>
+                <tbody>
+                    {% for p in products %}
+                    <tr>
+                        <td class="fw-semibold">{{ p.title }}</td>
+                        <td class="small font-monospace">{{ p.sku|default:"—" }}</td>
+                        <td class="small">{{ p.category.name|default:"—" }}</td>
+                        <td class="text-end fw-semibold">{{ p.price_gross|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                        <td class="text-end"><span class="badge {% if p.is_low_stock %}text-bg-danger{% else %}bg-body-secondary text-body border{% endif %}">{{ p.stock_quantity }}{% if p.min_stock %} / Min {{ p.min_stock }}{% endif %}</span></td>
+                        <td class="small">
+                            {% if p.is_public %}<span class="badge text-bg-success">Shop</span>{% endif %}
+                            {% if p.track_units %}<span class="badge text-bg-info">Einzelstücke</span>{% endif %}
+                        </td>
+                        <td class="text-end">
+                            <form method="post" class="d-inline" onsubmit="return confirm('Produkt löschen?');">{% csrf_token %}<input type="hidden" name="action" value="delete"><input type="hidden" name="pk" value="{{ p.id }}"><button type="submit" class="btn btn-sm btn-outline-danger rounded-pill py-0 px-2"><i class="bi bi-trash"></i></button></form>
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="7" class="text-center text-muted py-4">Noch keine Produkte angelegt.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

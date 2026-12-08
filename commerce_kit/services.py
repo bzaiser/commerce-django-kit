@@ -1,0 +1,178 @@
+from decimal import Decimal, InvalidOperation
+
+from django.apps import apps
+from django.db import transaction
+from django.utils import timezone
+
+from .models import (
+    CommerceSettings,
+    Order,
+    Product,
+    ProductionJob,
+    ProductionStage,
+    StockMovement,
+)
+
+DEFAULT_PRODUCTION_STAGES = [
+    ("Warteschlange", "warteschlange", 1, 10, False),
+    ("In Fertigung", "in-fertigung", 3, 20, False),
+    ("Qualitätsprüfung", "qualitaetspruefung", 5, 30, False),
+    ("Fertig", "fertig", 2, 40, True),
+]
+
+
+def parse_decimal(raw, default=Decimal("0.00")) -> Decimal:
+    try:
+        s = str(raw or "").strip().replace(",", ".")
+        return Decimal(s) if s else default
+    except (InvalidOperation, ValueError):
+        return default
+
+
+def next_commerce_number(prefix: str, model_cls, field_name: str) -> str:
+    year = timezone.localdate().year
+    base = f"{prefix}-{year}-"
+    idx = model_cls.objects.filter(**{f"{field_name}__startswith": base}).count() + 1
+    cand = f"{base}{idx:04d}"
+    while model_cls.objects.filter(**{field_name: cand}).exists():
+        idx += 1
+        cand = f"{base}{idx:04d}"
+    return cand
+
+
+def seed_default_stages() -> list[ProductionStage]:
+    if ProductionStage.objects.exists():
+        return list(ProductionStage.objects.all())
+    stages = []
+    for name, slug, cs, pos, is_done in DEFAULT_PRODUCTION_STAGES:
+        st, _ = ProductionStage.objects.get_or_create(
+            slug=slug,
+            defaults={"name": name, "color_state": cs, "position": pos, "is_done_stage": is_done},
+        )
+        stages.append(st)
+    return stages
+
+
+def _notify_staff(topic: str, title: str, message: str, level: str = "info", link: str = "/commerce/"):
+    try:
+        from django.contrib.auth import get_user_model
+        from notify_kit.services import send_notification
+    except Exception:
+        return
+    User = get_user_model()
+    for u in User.objects.filter(is_active=True, is_staff=True):
+        try:
+            send_notification(user=u, title=title[:140], message=message[:500], level=level, link=link, topic=topic)
+        except Exception:
+            pass
+
+
+def record_stock_movement(
+    product: Product,
+    movement_type: str,
+    quantity: int,
+    note: str = "",
+    reference: str = "",
+    user=None,
+) -> StockMovement:
+    delta = int(quantity)
+    if movement_type in ("out", "production_out", "reserve") and delta > 0:
+        delta = -delta
+    elif movement_type in ("in", "production_in") and delta < 0:
+        delta = abs(delta)
+
+    with transaction.atomic():
+        mv = StockMovement.objects.create(
+            product=product,
+            movement_type=movement_type,
+            quantity=delta,
+            note=note[:220],
+            reference=reference[:80],
+            created_by=user if getattr(user, "is_authenticated", False) else None,
+        )
+        product.stock_quantity = (product.stock_quantity or 0) + delta
+        product.save(update_fields=["stock_quantity"])
+
+    if product.is_low_stock and delta < 0:
+        _notify_staff(
+            topic="commerce.low_stock",
+            title=f"Mindestbestand unterschritten: {product.title}",
+            message=f"Aktueller Bestand: {product.stock_quantity} (Mindestbestand: {product.min_stock}).",
+            level="warning",
+            link="/commerce/inventory/",
+        )
+    return mv
+
+
+def move_production_job(job: ProductionJob, target_stage: ProductionStage, user=None) -> ProductionJob:
+    job.stage = target_stage
+    if target_stage.is_done_stage and not job.completed_at:
+        job.completed_at = timezone.now()
+        if not job.stock_booked:
+            record_stock_movement(
+                product=job.product,
+                movement_type="production_in",
+                quantity=job.quantity,
+                note=f"Fertigung abgeschlossen ({job.job_number})",
+                reference=f"prod_job:{job.id}",
+                user=user,
+            )
+            job.stock_booked = True
+        if job.order_id and job.order and job.order.status in ("new", "paid", "in_production"):
+            job.order.status = "ready_to_ship"
+            job.order.save(update_fields=["status"])
+    job.save(update_fields=["stage", "completed_at", "stock_booked"])
+    return job
+
+
+def book_order_to_finance(order: Order, user=None) -> bool:
+    """Create a GoBD-compliant LedgerEntry in finance_kit (if installed) for a paid order."""
+    if order.finance_booked or not apps.is_installed("finance_kit"):
+        return False
+    try:
+        from finance_kit.models import LedgerEntry
+        from finance_kit.services import next_doc_number
+    except Exception:
+        return False
+    if order.total_gross <= Decimal("0.00"):
+        return False
+    _, created = LedgerEntry.objects.get_or_create(
+        source_ref=f"commerce_order:{order.id}:income",
+        defaults={
+            "date": timezone.localdate(),
+            "entry_type": "income",
+            "sphere": "wirtschaftlich",
+            "amount": order.total_gross,
+            "description": f"Bestellung {order.order_number}: {order.customer_name}"[:220],
+            "category_name": "Verkauf / Shop",
+            "receipt_number": next_doc_number("BEL", LedgerEntry, "receipt_number"),
+            "person_ref": order.customer_ref[:64],
+            "person_name": order.customer_name[:140],
+            "project_ref": f"commerce_order:{order.id}",
+            "project_label": f"Auftrag {order.order_number}"[:140],
+            "created_by": user if getattr(user, "is_authenticated", False) else None,
+        },
+    )
+    order.finance_booked = True
+    order.save(update_fields=["finance_booked"])
+    return created
+
+
+def get_domain_customers() -> list[dict]:
+    if not apps.is_installed("domain_kit"):
+        return []
+    try:
+        from domain_kit.models import Person
+        items = []
+        for p in Person.objects.prefetch_related("addresses").order_by("last_name", "first_name")[:200]:
+            addr = p.addresses.first()
+            addr_txt = f"{addr.street}\n{addr.postal_code} {addr.city}".strip() if addr else ""
+            items.append({
+                "ref": f"person:{p.id}",
+                "name": p.full_name,
+                "email": (addr.email if addr and addr.email else getattr(p, "email", "")) or "",
+                "address": addr_txt,
+            })
+        return items
+    except Exception:
+        return []

@@ -1,0 +1,63 @@
+{% extends "design_studio/layouts/base.html" %}
+{% block title %}{{ cfg.shop_title }} – Übersicht{% endblock %}
+{% block content %}
+{% include "commerce_kit/includes/_commerce_tabs.html" %}
+<div class="ds-tab-panel">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h3 class="fw-bold mb-0"><i class="bi bi-shop-window me-2 text-primary"></i>{{ cfg.shop_title }}</h3>
+            <div class="small text-muted">Produkte, Lagerbestand, Einzelstücke, Fertigungs-Kanban &amp; Aufträge</div>
+        </div>
+    </div>
+
+    {% url 'commerce_kit:products' as url_products %}
+    {% url 'commerce_kit:inventory' as url_inventory %}
+    {% url 'commerce_kit:units' as url_units %}
+    {% url 'commerce_kit:production' as url_prod %}
+    {% url 'commerce_kit:orders' as url_orders %}
+    <div class="kpi-bento-grid mb-4">
+        {% include "design_studio/components/kpi_card.html" with kpi_id="commerce.products" title="Aktive Produkte" value=product_count icon="bi-box-seam" size="sm" state=1 target_url=url_products %}
+        {% if cfg.enable_inventory %}{% include "design_studio/components/kpi_card.html" with kpi_id="commerce.low_stock" title="Mindestbestand" value=low_stock_count icon="bi-exclamation-triangle" size="sm" state=4 target_url=url_inventory %}{% endif %}
+        {% if cfg.enable_unit_tracking %}{% include "design_studio/components/kpi_card.html" with kpi_id="commerce.units" title="Einzelstücke Lager" value=units_in_stock icon="bi-upc-scan" size="sm" state=2 target_url=url_units %}{% endif %}
+        {% if cfg.enable_production %}{% include "design_studio/components/kpi_card.html" with kpi_id="commerce.jobs" title="In Produktion" value=active_jobs_count icon="bi-kanban" size="sm" state=5 target_url=url_prod %}{% endif %}
+        {% if cfg.enable_orders %}{% include "design_studio/components/kpi_card.html" with kpi_id="commerce.orders" title="Offene Aufträge" value=open_orders_count icon="bi-bag-check" size="sm" state=3 target_url=url_orders %}{% endif %}
+        {% if cfg.enable_shipping %}{% include "design_studio/components/kpi_card.html" with kpi_id="commerce.ship" title="Versandbereit" value=ready_ship_count icon="bi-truck" size="sm" state=6 target_url=url_orders %}{% endif %}
+    </div>
+
+    <div class="row g-3">
+        <div class="col-12 col-lg-6">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-bold"><i class="bi bi-bag-check me-2 text-primary"></i>Aktuelle Aufträge</div>
+                <div class="list-group list-group-flush small">
+                    {% for o in recent_orders %}
+                    <div class="list-group-item d-flex justify-content-between align-items-center">
+                        <div><strong>{{ o.order_number }}</strong> · {{ o.customer_name }}</div>
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="badge bg-body-secondary text-body border">{{ o.get_status_display }}</span>
+                            <strong>{{ o.total_gross|floatformat:2 }} {{ cfg.currency_symbol }}</strong>
+                        </div>
+                    </div>
+                    {% empty %}
+                    <div class="list-group-item text-muted">Noch keine Aufträge vorhanden.</div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+        <div class="col-12 col-lg-6">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-bold"><i class="bi bi-kanban me-2 text-primary"></i>Aktive Fertigungsaufträge</div>
+                <div class="list-group list-group-flush small">
+                    {% for j in recent_jobs %}
+                    <div class="list-group-item d-flex justify-content-between align-items-center">
+                        <div><strong>{{ j.job_number }}</strong> · {{ j.quantity }}× {{ j.product.title }}</div>
+                        <span class="badge text-bg-primary">{{ j.stage.name }}</span>
+                    </div>
+                    {% empty %}
+                    <div class="list-group-item text-muted">Keine offenen Fertigungsaufträge.</div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

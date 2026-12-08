@@ -1,0 +1,20 @@
+<ul class="nav nav-tabs ds-tabs">
+    <li class="nav-item"><a class="nav-link {% if active_tab == 'dashboard' %}active{% endif %}" href="{% url 'commerce_kit:dashboard' %}"><i class="bi bi-speedometer2 me-1"></i>Übersicht</a></li>
+    <li class="nav-item"><a class="nav-link {% if active_tab == 'products' %}active{% endif %}" href="{% url 'commerce_kit:products' %}"><i class="bi bi-box-seam me-1"></i>Produkte</a></li>
+    {% if cfg.enable_inventory %}
+    <li class="nav-item"><a class="nav-link {% if active_tab == 'inventory' %}active{% endif %}" href="{% url 'commerce_kit:inventory' %}"><i class="bi bi-boxes me-1"></i>Lager</a></li>
+    {% endif %}
+    {% if cfg.enable_unit_tracking %}
+    <li class="nav-item"><a class="nav-link {% if active_tab == 'units' %}active{% endif %}" href="{% url 'commerce_kit:units' %}"><i class="bi bi-upc-scan me-1"></i>Einzelstücke</a></li>
+    {% endif %}
+    {% if cfg.enable_production %}
+    <li class="nav-item"><a class="nav-link {% if active_tab == 'production' %}active{% endif %}" href="{% url 'commerce_kit:production' %}"><i class="bi bi-kanban me-1"></i>Produktion</a></li>
+    {% endif %}
+    {% if cfg.enable_orders %}
+    <li class="nav-item"><a class="nav-link {% if active_tab == 'orders' %}active{% endif %}" href="{% url 'commerce_kit:orders' %}"><i class="bi bi-bag-check me-1"></i>Aufträge &amp; Versand</a></li>
+    {% endif %}
+    {% if cfg.enable_shop %}
+    <li class="nav-item"><a class="nav-link" href="{% url 'commerce_kit:shop' %}" target="_blank"><i class="bi bi-shop me-1"></i>Shop ↗</a></li>
+    {% endif %}
+    <li class="nav-item"><a class="nav-link {% if active_tab == 'settings' %}active{% endif %}" href="{% url 'commerce_kit:settings' %}"><i class="bi bi-gear me-1"></i>Module</a></li>
+</ul>

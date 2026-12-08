@@ -1,0 +1,58 @@
+{% extends "design_studio/layouts/base.html" %}
+{% block title %}Einzelstücke (SN / NFC / QR){% endblock %}
+{% block content %}
+{% include "commerce_kit/includes/_commerce_tabs.html" %}
+<div class="ds-tab-panel">
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-bold"><i class="bi bi-upc-scan me-1 text-primary"></i>Einzelstück erfassen</div>
+        <form method="post" class="card-body row g-2 align-items-end">
+            {% csrf_token %}
+            <div class="col-md-3">
+                <label class="form-label small">Produkt</label>
+                <select name="product_id" class="form-select form-select-sm" required>
+                    {% for p in products %}<option value="{{ p.id }}">{{ p.title }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3"><label class="form-label small">Seriennummer / NFC-UID / QR</label><input type="text" name="serial_code" class="form-control form-control-sm" placeholder="leer = automatisch"></div>
+            <div class="col-md-2">
+                <label class="form-label small">Status</label>
+                <select name="status" class="form-select form-select-sm">
+                    {% for sk, sl in status_choices %}<option value="{{ sk }}" {% if sk == 'in_stock' %}selected{% endif %}>{{ sl }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-2"><label class="form-label small">Charge / Los</label><input type="text" name="batch_code" class="form-control form-control-sm" placeholder="optional"></div>
+            <div class="col-md-2"><button type="submit" class="btn btn-sm btn-primary w-100 rounded-pill">+ Anlegen</button></div>
+        </form>
+    </div>
+
+    <div class="card shadow-sm">
+        <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0">
+                <thead><tr><th>Code / UID</th><th>Produkt</th><th>Charge</th><th>Status</th><th class="text-end">Status ändern</th></tr></thead>
+                <tbody>
+                    {% for u in units %}
+                    <tr>
+                        <td class="font-monospace fw-semibold">{{ u.serial_code }}</td>
+                        <td>{{ u.product.title }}</td>
+                        <td class="small text-muted">{{ u.batch_code|default:"—" }}</td>
+                        <td><span class="badge bg-body-secondary text-body border">{{ u.get_status_display }}</span></td>
+                        <td class="text-end">
+                            <form method="post" class="d-inline-flex gap-1">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="status">
+                                <input type="hidden" name="pk" value="{{ u.id }}">
+                                <select name="status" class="form-select form-select-sm py-0" onchange="this.form.submit()">
+                                    {% for sk, sl in status_choices %}<option value="{{ sk }}" {% if u.status == sk %}selected{% endif %}>{{ sl }}</option>{% endfor %}
+                                </select>
+                            </form>
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="5" class="text-center text-muted py-4">Noch keine Einzelstücke erfasst.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

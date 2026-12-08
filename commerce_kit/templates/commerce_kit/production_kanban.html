@@ -1,0 +1,85 @@
+{% extends "design_studio/layouts/base.html" %}
+{% load static %}
+{% block title %}Produktion (Kanban){% endblock %}
+{% block content %}
+{% include "commerce_kit/includes/_commerce_tabs.html" %}
+<div class="ds-tab-panel">
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-bold"><i class="bi bi-plus-circle me-1 text-primary"></i>Neuer Fertigungsauftrag</div>
+        <form method="post" class="card-body row g-2 align-items-end">
+            {% csrf_token %}
+            <div class="col-md-3">
+                <label class="form-label small">Produkt</label>
+                <select name="product_id" class="form-select form-select-sm" required>
+                    {% for p in products %}<option value="{{ p.id }}">{{ p.title }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-1"><label class="form-label small">Menge</label><input type="number" min="1" name="quantity" class="form-control form-control-sm" value="1"></div>
+            <div class="col-md-2">
+                <label class="form-label small">Priorität</label>
+                <select name="priority" class="form-select form-select-sm">
+                    {% for pk, pl in priority_choices %}<option value="{{ pk }}" {% if pk == 'normal' %}selected{% endif %}>{{ pl }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-2"><label class="form-label small">Fällig am</label><input type="date" name="due_date" class="form-control form-control-sm"></div>
+            <div class="col-md-3">
+                <label class="form-label small">Auftrag (optional)</label>
+                <select name="order_id" class="form-select form-select-sm">
+                    <option value="">— Lagerfertigung —</option>
+                    {% for o in open_orders %}<option value="{{ o.id }}">{{ o.order_number }} · {{ o.customer_name }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-1"><button type="submit" class="btn btn-sm btn-primary w-100 rounded-pill">+</button></div>
+        </form>
+    </div>
+
+    <div class="row g-3">
+        {% for col in columns %}
+        <div class="col-12 col-md-6 col-xl-3">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-bold d-flex justify-content-between align-items-center" style="border-top: 3px solid var(--theme-state-{{ col.stage.color_state }}, var(--app-primary));">
+                    <span>{{ col.stage.name }}{% if col.stage.is_done_stage %} ✓{% endif %}</span>
+                    <span class="badge bg-body-secondary text-body border">{{ col.jobs|length }}</span>
+                </div>
+                <div class="card-body p-2 d-flex flex-column gap-2 commerce-kanban-col" data-stage-id="{{ col.stage.id }}" style="min-height: 220px;">
+                    {% for job in col.jobs %}
+                    <div class="card border shadow-sm p-2 small commerce-kanban-card" data-job-id="{{ job.id }}" style="cursor: grab;">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="font-monospace fw-semibold text-primary">{{ job.job_number }}</span>
+                            <span class="badge {% if job.priority == 'urgent' %}text-bg-danger{% elif job.priority == 'high' %}text-bg-warning{% else %}bg-body-secondary text-body border{% endif %}">{{ job.quantity }}×</span>
+                        </div>
+                        <div class="fw-semibold">{{ job.product.title }}</div>
+                        {% if job.order %}<div class="text-muted"><i class="bi bi-bag me-1"></i>{{ job.order.order_number }}</div>{% endif %}
+                        {% if job.due_date %}<div class="text-muted"><i class="bi bi-calendar-event me-1"></i>{{ job.due_date|date:"d.m.Y" }}</div>{% endif %}
+                        {% if job.stock_booked %}<div class="text-success"><i class="bi bi-check-circle me-1"></i>Im Lager verbucht</div>{% endif %}
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    if (typeof Sortable === 'undefined') return;
+    var csrf = document.querySelector('[name="csrfmiddlewaretoken"]')?.value || '';
+    document.querySelectorAll('.commerce-kanban-col').forEach(function (col) {
+        new Sortable(col, {
+            group: 'commerce-production',
+            animation: 150,
+            onEnd: function (evt) {
+                var jobId = evt.item.getAttribute('data-job-id');
+                var stageId = evt.to.getAttribute('data-stage-id');
+                if (!jobId || !stageId) return;
+                fetch('{% url "commerce_kit:production_move" %}', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
+                    body: JSON.stringify({ job_id: jobId, stage_id: stageId })
+                }).then(function (r) { if (r.ok) window.location.reload(); });
+            }
+        });
+    });
+});
+</script>
+{% endblock %}
