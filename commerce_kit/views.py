@@ -7,6 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
 from .models import (
@@ -445,13 +446,19 @@ def public_shop_view(request):
     if not cfg.enable_shop:
         return HttpResponse("Shop ist derzeit deaktiviert.", status=404)
     if request.method == "POST":
+        raw_next = (request.POST.get("next") or "").strip()
+        redirect_target = (
+            raw_next
+            if raw_next and url_has_allowed_host_and_scheme(raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure())
+            else None
+        )
         prod = get_object_or_404(Product, pk=request.POST.get("product_id"), is_public=True, is_active=True)
         qty = max(1, min(99, int(request.POST.get("quantity") or 1)))
         cname = (request.POST.get("customer_name") or "").strip()[:160]
         cemail = (request.POST.get("customer_email") or "").strip()
         if not cname or not cemail:
             messages.error(request, "Bitte Name und E-Mail angeben.")
-            return redirect("commerce_kit:shop")
+            return redirect(redirect_target) if redirect_target else redirect("commerce_kit:shop")
         sub = prod.price_gross * qty
         ship = Decimal("0.00") if (cfg.free_shipping_from and sub >= cfg.free_shipping_from) else cfg.default_shipping_cost
         order = Order.objects.create(
@@ -471,7 +478,7 @@ def public_shop_view(request):
         )
         order.recalculate_total()
         messages.success(request, f"Vielen Dank! Ihre Bestellung {order.order_number} ist eingegangen.")
-        return redirect("commerce_kit:shop")
+        return redirect(redirect_target) if redirect_target else redirect("commerce_kit:shop")
 
     products = Product.objects.filter(is_public=True, is_active=True).select_related("category")
     return render(request, "commerce_kit/shop.html", {"cfg": cfg, "products": products})
