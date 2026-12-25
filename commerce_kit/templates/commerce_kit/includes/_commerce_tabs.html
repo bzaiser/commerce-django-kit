@@ -18,7 +18,7 @@
     <li class="nav-item"><a class="nav-link {% if active_tab == 'discounts' %}active{% endif %}" href="{% url 'commerce_kit:discounts' %}"><i class="bi bi-percent me-1"></i>Rabattaktionen</a></li>
     {% endif %}
     {% if cfg.enable_shop %}
-    <li class="nav-item"><a class="nav-link" href="{% url 'commerce_kit:shop' %}" target="_blank"><i class="bi bi-shop me-1"></i>Shop ↗</a></li>
+    <li class="nav-item"><a class="nav-link" href="{{ public_shop_url|default:'/shop/' }}" target="_blank"><i class="bi bi-shop me-1"></i>Shop ↗</a></li>
     {% endif %}
     <li class="nav-item"><a class="nav-link {% if active_tab == 'settings' %}active{% endif %}" href="{% url 'commerce_kit:settings' %}"><i class="bi bi-sliders me-1"></i>Shop-Einstellungen</a></li>
 </ul>

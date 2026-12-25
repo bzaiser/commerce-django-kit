@@ -53,11 +53,26 @@ from .services import (
 )
 
 
+def resolve_public_shop_url() -> str:
+    """Return canonical shop URL (site_kit home/shop when installed, else commerce_kit fallback)."""
+    if apps.is_installed("site_kit"):
+        try:
+            from site_kit.views import resolve_site_shop_url
+            return resolve_site_shop_url()
+        except Exception:
+            try:
+                return reverse("site_kit:shop")
+            except Exception:
+                pass
+    return reverse("commerce_kit:shop")
+
+
 def _base_ctx(active_tab: str) -> dict:
     return {
         "cfg": CommerceSettings.get_solo(),
         "active_tab": active_tab,
         "has_finance_kit": apps.is_installed("finance_kit"),
+        "public_shop_url": resolve_public_shop_url(),
     }
 
 
@@ -649,6 +664,8 @@ def public_shop_view(request):
     cfg = CommerceSettings.get_solo()
     if not cfg.enable_shop:
         return HttpResponse("Shop ist derzeit deaktiviert.", status=404)
+    if request.method == "GET" and apps.is_installed("site_kit") and request.GET.get("fallback") != "1":
+        return redirect(resolve_public_shop_url())
     if request.method == "POST":
         raw_next = (request.POST.get("next") or "").strip()
         redirect_target = (
@@ -960,6 +977,47 @@ def discounts_view(request):
         "total_redemptions": sum(d.used_count for d in discounts),
     })
     return render(request, "commerce_kit/discounts.html", ctx)
+
+
+@login_required
+@require_POST
+def product_toggle_public_view(request, pk):
+    if not request.user.is_staff:
+        return HttpResponse("Nur für Mitarbeiter.", status=403)
+    prod = get_object_or_404(Product, pk=pk)
+    prod.is_public = not prod.is_public
+    prod.save(update_fields=["is_public"])
+    state_txt = "im Shop freigegeben" if prod.is_public else "im Shop versteckt"
+    messages.success(request, f"„{prod.title}“ ist jetzt {state_txt}.")
+    raw_next = (request.POST.get("next") or "").strip()
+    if raw_next and url_has_allowed_host_and_scheme(raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return redirect(raw_next)
+    return redirect(resolve_public_shop_url())
+
+
+@login_required
+@require_POST
+def product_quick_stock_view(request, pk):
+    if not request.user.is_staff:
+        return HttpResponse("Nur für Mitarbeiter.", status=403)
+    prod = get_object_or_404(Product, pk=pk)
+    try:
+        delta = int(request.POST.get("delta") or 0)
+    except (TypeError, ValueError):
+        delta = 0
+    if delta != 0:
+        record_stock_movement(
+            product=prod,
+            movement_type="in" if delta > 0 else "out",
+            quantity=delta,
+            note="Schnellbuchung aus Mitarbeiter-Shop-Modus",
+            user=request.user,
+        )
+        messages.success(request, f"Lagerbestand für „{prod.title}“ aktualisiert ({prod.stock_quantity} Stk.).")
+    raw_next = (request.POST.get("next") or "").strip()
+    if raw_next and url_has_allowed_host_and_scheme(raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return redirect(raw_next)
+    return redirect(resolve_public_shop_url())
 
 
 @login_required
