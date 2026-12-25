@@ -38,6 +38,7 @@ from .services import (
     parse_decimal,
     record_stock_movement,
     seed_default_stages,
+    send_order_confirmation,
 )
 
 
@@ -485,6 +486,7 @@ def public_shop_view(request):
             unit_price=prod.price_gross,
         )
         order.recalculate_total()
+        send_order_confirmation(order)
         messages.success(request, f"Vielen Dank! Ihre Bestellung {order.order_number} ist eingegangen.")
         return redirect(redirect_target) if redirect_target else redirect("commerce_kit:shop")
 
@@ -587,6 +589,7 @@ def checkout_submit_view(request):
             unit_price=it["unit_price"],
         )
     order.recalculate_total()
+    send_order_confirmation(order)
     cart_clear(request)
     messages.success(request, f"Vielen Dank! Ihre Bestellung {order.order_number} ist eingegangen.")
     if next_ok:

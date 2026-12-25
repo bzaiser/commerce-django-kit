@@ -247,6 +247,53 @@ def book_order_to_finance(order: Order, user=None) -> bool:
     return created
 
 
+def send_order_confirmation(order: Order) -> bool:
+    """Send HTML order confirmation email to customer (if email set) and notify staff via notify_kit."""
+    cfg = CommerceSettings.get_solo()
+    items = list(order.items.all())
+    currency = cfg.currency_symbol or "€"
+
+    _notify_staff(
+        topic="commerce.new_order",
+        title=f"Neue Bestellung {order.order_number}",
+        message=f"{order.customer_name} · {order.total_gross} {currency} ({len(items)} Positionen)",
+        level="info",
+        link="/commerce/orders/",
+    )
+
+    recipient = (order.customer_email or "").strip()
+    if not recipient:
+        return False
+    try:
+        from django.conf import settings
+        from django.core.mail import EmailMultiAlternatives
+        from django.template.loader import render_to_string
+
+        subject = f"Bestellbestätigung {order.order_number}"
+        lines = [
+            f"Vielen Dank für deine Bestellung {order.order_number}!",
+            "",
+            *[f"- {it.quantity}x {it.product_title} ({it.unit_price} {currency})" for it in items],
+            "",
+            f"Gesamtbetrag: {order.total_gross} {currency}",
+        ]
+        html_body = render_to_string(
+            "commerce_kit/email/order_confirmation.html",
+            {"order": order, "items": items, "currency": currency, "cfg": cfg},
+        )
+        msg = EmailMultiAlternatives(
+            subject=subject,
+            body="\n".join(lines),
+            from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@localhost"),
+            to=[recipient],
+        )
+        msg.attach_alternative(html_body, "text/html")
+        msg.send(fail_silently=True)
+        return True
+    except Exception:
+        return False
+
+
 def get_domain_customers() -> list[dict]:
     if not apps.is_installed("domain_kit"):
         return []
