@@ -12,6 +12,7 @@ urlpatterns = [
     path("production/", views.production_kanban_view, name="production"),
     path("production/move/", views.production_move_view, name="production_move"),
     path("orders/", views.orders_view, name="orders"),
+    path("discounts/", views.discounts_view, name="discounts"),
     path("orders/<int:pk>/finance/", views.order_to_finance_view, name="order_to_finance"),
     path("orders/<int:pk>/invoice/", views.order_invoice_view, name="order_invoice"),
     path("orders/<int:pk>/label/", views.order_shipping_label_view, name="order_label"),
@@ -21,6 +22,8 @@ urlpatterns = [
     path("cart/add/<int:product_id>/", views.cart_add_view, name="cart_add"),
     path("cart/update/<int:product_id>/", views.cart_update_view, name="cart_update"),
     path("cart/remove/<int:product_id>/", views.cart_remove_view, name="cart_remove"),
+    path("cart/coupon/", views.cart_apply_coupon_view, name="cart_apply_coupon"),
+    path("cart/coupon/remove/", views.cart_remove_coupon_view, name="cart_remove_coupon"),
     path("checkout/", views.checkout_submit_view, name="checkout_submit"),
     path("settings/", views.settings_view, name="settings"),
 ]

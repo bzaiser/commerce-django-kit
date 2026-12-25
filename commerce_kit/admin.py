@@ -2,6 +2,7 @@ from django.contrib import admin
 
 from .models import (
     CommerceSettings,
+    DiscountCode,
     Order,
     OrderItem,
     Product,
@@ -14,6 +15,7 @@ from .models import (
 )
 
 admin.site.register(CommerceSettings)
+admin.site.register(DiscountCode)
 admin.site.register(ProductCategory)
 admin.site.register(Product)
 admin.site.register(StockMovement)

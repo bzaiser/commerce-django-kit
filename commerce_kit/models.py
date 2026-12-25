@@ -212,6 +212,7 @@ class Order(models.Model):
     shipping_address = models.TextField(blank=True, default="")
     billing_address = models.TextField(blank=True, default="")
     shipping_cost = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("0.00"))
+    discount_code = models.CharField(max_length=40, blank=True, default="")
     discount_amount = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("0.00"))
     total_gross = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
     payment_method = models.CharField(max_length=40, blank=True, default="Rechnung / Vorkasse")
@@ -337,3 +338,61 @@ class Shipment(models.Model):
 
     def __str__(self):
         return f"{self.order.order_number} · {self.carrier} ({self.get_status_display()})"
+
+
+class DiscountCode(models.Model):
+    DISCOUNT_TYPE_CHOICES = [
+        ("percent", "Prozent (%)"),
+        ("fixed", "Festbetrag (€)"),
+    ]
+
+    code = models.CharField(max_length=40, unique=True, db_index=True)
+    title = models.CharField(max_length=140, blank=True, default="")
+    discount_type = models.CharField(max_length=16, choices=DISCOUNT_TYPE_CHOICES, default="percent")
+    value = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("10.00"))
+    min_order_amount = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    valid_from = models.DateTimeField(null=True, blank=True)
+    valid_until = models.DateTimeField(null=True, blank=True)
+    max_uses = models.PositiveIntegerField(null=True, blank=True)
+    used_count = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-is_active", "-created_at", "-id"]
+
+    def save(self, *args, **kwargs):
+        self.code = (self.code or "").strip().upper()
+        super().save(*args, **kwargs)
+
+    def check_validity(self, subtotal: Decimal) -> tuple[bool, str]:
+        if not self.is_active:
+            return False, "Dieser Rabattcode ist deaktiviert."
+        now = timezone.now()
+        if self.valid_from and now < self.valid_from:
+            return False, "Dieser Rabattcode ist noch nicht gültig."
+        if self.valid_until and now > self.valid_until:
+            return False, "Dieser Rabattcode ist abgelaufen."
+        if self.max_uses is not None and self.used_count >= self.max_uses:
+            return False, "Dieser Rabattcode wurde bereits maximal oft eingelöst."
+        if self.min_order_amount and subtotal < self.min_order_amount:
+            return False, f"Mindestbestellwert: {self.min_order_amount:.2f} €."
+        return True, ""
+
+    def is_valid_for(self, subtotal: Decimal) -> bool:
+        ok, _ = self.check_validity(subtotal)
+        return ok
+
+    def calculate_discount(self, subtotal: Decimal) -> Decimal:
+        if not self.is_valid_for(subtotal) or subtotal <= Decimal("0.00"):
+            return Decimal("0.00")
+        if self.discount_type == "percent":
+            pct = max(Decimal("0.00"), min(Decimal("100.00"), self.value or Decimal("0.00")))
+            raw = (subtotal * pct / Decimal("100.00")).quantize(Decimal("0.01"))
+        else:
+            raw = max(Decimal("0.00"), (self.value or Decimal("0.00")).quantize(Decimal("0.01")))
+        return min(subtotal, raw)
+
+    def __str__(self):
+        suffix = "%" if self.discount_type == "percent" else "€"
+        return f"{self.code} ({self.value}{suffix})"

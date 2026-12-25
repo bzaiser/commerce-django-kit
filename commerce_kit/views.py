@@ -4,6 +4,7 @@ import json
 from django.apps import apps
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.db.models import F
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -12,14 +13,17 @@ from django.views.decorators.http import require_POST
 
 from .cart import (
     cart_add,
+    cart_apply_coupon,
     cart_clear,
     cart_remove,
+    cart_remove_coupon,
     cart_set_qty,
     get_cart_summary,
     serialize_cart_summary,
 )
 from .models import (
     CommerceSettings,
+    DiscountCode,
     Order,
     OrderItem,
     Product,
@@ -548,6 +552,34 @@ def cart_remove_view(request, product_id):
 
 
 @require_POST
+def cart_apply_coupon_view(request):
+    code = (request.POST.get("code") or "").strip()
+    ok, msg, summary = cart_apply_coupon(request, code)
+    if _wants_json(request):
+        return JsonResponse({"ok": ok, "message": msg, "cart": serialize_cart_summary(summary)}, status=200 if ok else 400)
+    if ok:
+        messages.success(request, msg)
+    else:
+        messages.error(request, msg)
+    raw_next = (request.POST.get("next") or "").strip()
+    if raw_next and url_has_allowed_host_and_scheme(raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return redirect(raw_next)
+    return redirect("commerce_kit:shop")
+
+
+@require_POST
+def cart_remove_coupon_view(request):
+    summary = cart_remove_coupon(request)
+    if _wants_json(request):
+        return JsonResponse({"ok": True, "cart": serialize_cart_summary(summary)})
+    messages.info(request, "Rabattcode entfernt.")
+    raw_next = (request.POST.get("next") or "").strip()
+    if raw_next and url_has_allowed_host_and_scheme(raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return redirect(raw_next)
+    return redirect("commerce_kit:shop")
+
+
+@require_POST
 def checkout_submit_view(request):
     cfg = CommerceSettings.get_solo()
     if not cfg.enable_shop:
@@ -571,14 +603,26 @@ def checkout_submit_view(request):
         messages.error(request, "Bitte Name und E-Mail angeben.")
         return redirect(next_ok or "commerce_kit:shop")
 
+    applied_code = ""
+    applied_amount = Decimal("0.00")
+    if summary.get("discount_code") and summary.get("discount_amount", Decimal("0.00")) > Decimal("0.00"):
+        coupon = DiscountCode.objects.filter(code=summary["discount_code"]).first()
+        if coupon and coupon.is_valid_for(summary["subtotal"]):
+            applied_code = coupon.code
+            applied_amount = coupon.calculate_discount(summary["subtotal"])
+
     order = Order.objects.create(
         order_number=next_commerce_number("SHOP", Order, "order_number"),
         customer_name=cname,
         customer_email=cemail,
         shipping_address=addr,
         shipping_cost=summary["shipping_cost"],
+        discount_code=applied_code,
+        discount_amount=applied_amount,
         notes=notes,
     )
+    if applied_code:
+        DiscountCode.objects.filter(code=applied_code).update(used_count=F("used_count") + 1)
     for it in summary["items"]:
         OrderItem.objects.create(
             order=order,
@@ -596,6 +640,67 @@ def checkout_submit_view(request):
         sep = "&" if "?" in next_ok else "?"
         return redirect(f"{next_ok}{sep}done={order.order_number}")
     return redirect("commerce_kit:shop")
+
+
+def _parse_optional_dt(raw: str):
+    val = (raw or "").strip()
+    if not val:
+        return None
+    from datetime import datetime
+    try:
+        dt = datetime.fromisoformat(val)
+        return timezone.make_aware(dt) if timezone.is_naive(dt) else dt
+    except (ValueError, TypeError):
+        return None
+
+
+@login_required
+def discounts_view(request):
+    if not request.user.is_staff:
+        messages.error(request, "Nur Administratoren dürfen Rabattaktionen verwalten.")
+        return redirect("commerce_kit:dashboard")
+    if request.method == "POST":
+        action = (request.POST.get("action") or "save").strip()
+        if action == "toggle":
+            dc = get_object_or_404(DiscountCode, pk=request.POST.get("id"))
+            dc.is_active = not dc.is_active
+            dc.save(update_fields=["is_active"])
+            messages.success(request, f"Rabattcode {dc.code} {'aktiviert' if dc.is_active else 'deaktiviert'}.")
+            return redirect("commerce_kit:discounts")
+        if action == "delete":
+            dc = get_object_or_404(DiscountCode, pk=request.POST.get("id"))
+            code = dc.code
+            dc.delete()
+            messages.success(request, f"Rabattcode {code} gelöscht.")
+            return redirect("commerce_kit:discounts")
+        pk = (request.POST.get("id") or "").strip()
+        dc = get_object_or_404(DiscountCode, pk=pk) if pk.isdigit() else DiscountCode()
+        code = (request.POST.get("code") or "").strip().upper()
+        if not code:
+            messages.error(request, "Bitte einen Code angeben.")
+            return redirect("commerce_kit:discounts")
+        dc.code = code
+        dc.title = (request.POST.get("title") or "").strip()[:140]
+        dc.discount_type = "fixed" if request.POST.get("discount_type") == "fixed" else "percent"
+        dc.value = max(Decimal("0.00"), parse_decimal(request.POST.get("value"), Decimal("0.00")))
+        dc.min_order_amount = max(Decimal("0.00"), parse_decimal(request.POST.get("min_order_amount"), Decimal("0.00")))
+        dc.valid_from = _parse_optional_dt(request.POST.get("valid_from", ""))
+        dc.valid_until = _parse_optional_dt(request.POST.get("valid_until", ""))
+        raw_max = (request.POST.get("max_uses") or "").strip()
+        dc.max_uses = int(raw_max) if raw_max.isdigit() else None
+        dc.is_active = bool(request.POST.get("is_active"))
+        dc.save()
+        messages.success(request, f"Rabattcode „{dc.code}“ gespeichert.")
+        return redirect("commerce_kit:discounts")
+
+    ctx = _base_ctx("discounts")
+    discounts = list(DiscountCode.objects.all())
+    ctx.update({
+        "discounts": discounts,
+        "active_count": sum(1 for d in discounts if d.is_active),
+        "total_redemptions": sum(d.used_count for d in discounts),
+    })
+    return render(request, "commerce_kit/discounts.html", ctx)
 
 
 @login_required

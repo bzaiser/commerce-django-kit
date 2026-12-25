@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from .models import CommerceSettings, Product
+from .models import CommerceSettings, DiscountCode, Product
 
 SESSION_CART_KEY = "commerce_cart"
+SESSION_COUPON_KEY = "commerce_coupon"
 
 
 def _raw_cart(request) -> dict[str, int]:
@@ -54,6 +55,30 @@ def cart_remove(request, product_id: int) -> dict:
 
 def cart_clear(request) -> None:
     _save_cart(request, {})
+    request.session.pop(SESSION_COUPON_KEY, None)
+    request.session.modified = True
+
+
+def cart_apply_coupon(request, code: str) -> tuple[bool, str, dict]:
+    norm = (code or "").strip().upper()
+    if not norm:
+        return False, "Bitte einen Rabattcode eingeben.", get_cart_summary(request)
+    coupon = DiscountCode.objects.filter(code=norm).first()
+    if not coupon:
+        return False, f"Rabattcode „{norm}“ wurde nicht gefunden.", get_cart_summary(request)
+    base_summary = get_cart_summary(request)
+    ok, err = coupon.check_validity(base_summary["subtotal"])
+    if not ok:
+        return False, err, base_summary
+    request.session[SESSION_COUPON_KEY] = coupon.code
+    request.session.modified = True
+    return True, f"Rabattcode „{coupon.code}“ wurde angewendet.", get_cart_summary(request)
+
+
+def cart_remove_coupon(request) -> dict:
+    request.session.pop(SESSION_COUPON_KEY, None)
+    request.session.modified = True
+    return get_cart_summary(request)
 
 
 def get_cart_summary(request) -> dict:
@@ -103,7 +128,23 @@ def get_cart_summary(request) -> dict:
     if items and cfg.enable_shipping and cfg.free_shipping_from and subtotal < cfg.free_shipping_from:
         free_remaining = (cfg.free_shipping_from - subtotal).quantize(Decimal("0.01"))
 
-    total_gross = (subtotal + shipping_cost).quantize(Decimal("0.01"))
+    discount_code = ""
+    discount_amount = Decimal("0.00")
+    discount_error = ""
+    active_coupon_code = (request.session.get(SESSION_COUPON_KEY) or "").strip().upper()
+    if active_coupon_code and items:
+        coupon = DiscountCode.objects.filter(code=active_coupon_code).first()
+        if coupon:
+            ok, err = coupon.check_validity(subtotal)
+            if ok:
+                discount_code = coupon.code
+                discount_amount = coupon.calculate_discount(subtotal)
+            else:
+                discount_error = err
+        else:
+            discount_error = f"Rabattcode „{active_coupon_code}“ ist nicht mehr gültig."
+
+    total_gross = max(Decimal("0.00"), (subtotal + shipping_cost - discount_amount).quantize(Decimal("0.01")))
     return {
         "items": items,
         "total_items": total_items,
@@ -111,6 +152,9 @@ def get_cart_summary(request) -> dict:
         "shipping_cost": shipping_cost,
         "free_shipping_from": cfg.free_shipping_from,
         "free_shipping_remaining": free_remaining,
+        "discount_code": discount_code,
+        "discount_amount": discount_amount,
+        "discount_error": discount_error,
         "total_gross": total_gross,
         "currency": cfg.currency_symbol or "€",
         "enable_shipping": cfg.enable_shipping,
@@ -123,6 +167,9 @@ def serialize_cart_summary(summary: dict) -> dict:
         "subtotal": f"{summary['subtotal']:.2f}",
         "shipping_cost": f"{summary['shipping_cost']:.2f}",
         "free_shipping_remaining": f"{summary['free_shipping_remaining']:.2f}",
+        "discount_code": summary["discount_code"],
+        "discount_amount": f"{summary['discount_amount']:.2f}",
+        "discount_error": summary["discount_error"],
         "total_gross": f"{summary['total_gross']:.2f}",
         "currency": summary["currency"],
         "enable_shipping": summary["enable_shipping"],
