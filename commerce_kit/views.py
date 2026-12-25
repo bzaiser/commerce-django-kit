@@ -39,9 +39,11 @@ from .models import (
 )
 from .services import (
     book_order_to_finance,
+    cancel_order_with_credit_note,
     create_production_jobs_for_order,
     fulfill_order,
     get_domain_customers,
+    mark_order_paid,
     move_production_bundle,
     move_production_job,
     next_commerce_number,
@@ -49,6 +51,7 @@ from .services import (
     parse_decimal,
     record_stock_movement,
     seed_default_stages,
+    send_dunning_email,
     send_order_confirmation,
 )
 
@@ -482,8 +485,14 @@ def orders_view(request):
 
     q = (request.GET.get("q") or "").strip()
     status_filter = (request.GET.get("status") or "").strip()
+    payment_filter = (request.GET.get("payment") or "all").strip()
     sort_by = (request.GET.get("sort") or "date").strip()
     sort_dir = (request.GET.get("dir") or "desc").strip()
+
+    today = timezone.localdate()
+    open_qs = Order.objects.exclude(status="cancelled").filter(is_paid=False)
+    open_amount = open_qs.aggregate(s=Sum("total_gross"))["s"] or Decimal("0.00")
+    overdue_count = open_qs.filter(due_date__lt=today).count()
 
     oqs = Order.objects.prefetch_related("items", "shipments")
     if q:
@@ -494,6 +503,12 @@ def orders_view(request):
         )
     if status_filter and status_filter in dict(Order.STATUS_CHOICES):
         oqs = oqs.filter(status=status_filter)
+    if payment_filter == "paid":
+        oqs = oqs.filter(is_paid=True)
+    elif payment_filter == "open":
+        oqs = oqs.exclude(status="cancelled").filter(is_paid=False)
+    elif payment_filter == "overdue":
+        oqs = oqs.exclude(status="cancelled").filter(is_paid=False, due_date__lt=today)
 
     order_sort_map = {"date": "created_at", "total": "total_gross", "number": "order_number"}
     ofield = order_sort_map.get(sort_by, "created_at")
@@ -509,8 +524,12 @@ def orders_view(request):
         "status_choices": Order.STATUS_CHOICES,
         "q": q,
         "status_filter": status_filter,
+        "payment_filter": payment_filter,
         "sort_by": sort_by,
         "sort_dir": sort_dir,
+        "open_amount": open_amount,
+        "open_count": open_qs.count(),
+        "overdue_count": overdue_count,
     })
     return render(request, "commerce_kit/orders.html", ctx)
 
@@ -628,6 +647,106 @@ def order_to_production_view(request, pk):
     else:
         messages.info(request, f"Für {order.order_number} existieren bereits Fertigungsaufträge.")
     return redirect("commerce_kit:production")
+
+
+@login_required
+@require_POST
+def order_toggle_paid_view(request, pk):
+    order = get_object_or_404(Order, pk=pk)
+    new_paid = not order.is_paid
+    mark_order_paid(
+        order,
+        user=request.user,
+        is_paid=new_paid,
+        payment_reference=(request.POST.get("payment_reference") or "").strip(),
+        auto_book=True,
+    )
+    if new_paid:
+        extra = " & ins Finanzjournal verbucht" if order.finance_booked else ""
+        messages.success(request, f"Auftrag {order.order_number} als bezahlt markiert{extra}.")
+    else:
+        messages.info(request, f"Auftrag {order.order_number} wieder als offen markiert.")
+    return redirect("commerce_kit:orders")
+
+
+@login_required
+def order_delivery_note_view(request, pk):
+    order = get_object_or_404(Order.objects.prefetch_related("items__product", "shipments"), pk=pk)
+    shipment = order.shipments.order_by("-created_at").first()
+    units = list(TrackedUnit.objects.filter(order_ref=order.order_number).select_related("product"))
+    units_by_product: dict[int, list[str]] = {}
+    for u in units:
+        units_by_product.setdefault(u.product_id, []).append(u.serial_code)
+    items = list(order.items.all())
+    for it in items:
+        it.serial_codes = units_by_product.get(it.product_id, []) if it.product_id else []
+    ctx = _base_ctx("orders")
+    ctx.update({
+        "order": order,
+        "items": items,
+        "shipment": shipment,
+    })
+    return render(request, "commerce_kit/delivery_note.html", ctx)
+
+
+@login_required
+def order_dunning_view(request, pk):
+    order = get_object_or_404(Order.objects.prefetch_related("items", "shipments"), pk=pk)
+    if request.method == "POST":
+        raw_lvl = request.POST.get("level")
+        level = int(raw_lvl) if raw_lvl and raw_lvl.isdigit() else None
+        fee = max(Decimal("0.00"), parse_decimal(request.POST.get("dunning_fee"), Decimal("0.00")))
+        sent = send_dunning_email(order, level=level, fee=fee)
+        msg = f"{order.dunning_label} für {order.order_number} erstellt"
+        msg += " und per E-Mail versendet." if sent else " (keine Kunden-E-Mail hinterlegt)."
+        messages.success(request, msg)
+        return redirect("commerce_kit:order_dunning", pk=order.pk)
+
+    next_level = min(3, order.dunning_level + 1)
+    default_fee = Decimal("0.00") if next_level == 1 else (Decimal("5.00") if next_level == 2 else Decimal("10.00"))
+    iban = ""
+    bic = ""
+    if apps.is_installed("finance_kit"):
+        try:
+            from finance_kit.models import FinanceSettings
+            fcfg = FinanceSettings.get_solo()
+            iban = fcfg.iban or ""
+            bic = fcfg.bic or ""
+        except Exception:
+            pass
+    ctx = _base_ctx("orders")
+    ctx.update({
+        "order": order,
+        "next_level": next_level,
+        "default_fee": default_fee,
+        "iban": iban,
+        "bic": bic,
+    })
+    return render(request, "commerce_kit/dunning.html", ctx)
+
+
+@login_required
+def order_credit_note_view(request, pk):
+    order = get_object_or_404(Order.objects.prefetch_related("items", "shipments"), pk=pk)
+    if request.method == "POST":
+        restock = request.POST.get("restock") != "0"
+        cancel_order_with_credit_note(order, user=request.user, restock=restock)
+        messages.success(request, f"Storno & Gutschrift {order.credit_note_number} erstellt.")
+        return redirect("commerce_kit:order_credit_note", pk=order.pk)
+
+    cfg = CommerceSettings.get_solo()
+    vat_rate = cfg.default_vat_rate or Decimal("19.00")
+    factor = Decimal("1.00") + (vat_rate / Decimal("100.00"))
+    net_total = (order.total_gross / factor).quantize(Decimal("0.01")) if factor else order.total_gross
+    vat_amount = (order.total_gross - net_total).quantize(Decimal("0.01"))
+    ctx = _base_ctx("orders")
+    ctx.update({
+        "order": order,
+        "vat_rate": vat_rate,
+        "net_total": net_total,
+        "vat_amount": vat_amount,
+    })
+    return render(request, "commerce_kit/credit_note.html", ctx)
 
 
 @login_required

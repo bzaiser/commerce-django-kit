@@ -1,0 +1,91 @@
+{% extends "design_studio/layouts/base.html" %}
+{% block title %}Gutschrift / Stornorechnung {{ order.credit_note_number|default:order.order_number }}{% endblock %}
+{% block extra_css %}
+<style>
+@media print {
+    body, .ds-doc-sheet { background: #ffffff !important; color: #111827 !important; }
+    .ds-doc-sheet { box-shadow: none !important; border: 0 !important; max-width: 100% !important; }
+    .navbar, .sidebar, .ds-sidebar, .ds-topbar, .d-print-none { display: none !important; }
+}
+</style>
+{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 d-print-none">
+    <a href="{% url 'commerce_kit:orders' %}" class="btn btn-sm btn-outline-secondary rounded-pill"><i class="bi bi-arrow-left me-1"></i>Zurück zu Aufträgen</a>
+    <div class="d-flex gap-2">
+        {% if order.status != 'cancelled' or not order.credit_note_number %}
+        <form method="post" class="d-inline-flex align-items-center gap-2 m-0" onsubmit="return confirm('Auftrag stornieren und Gutschrift erstellen?');">
+            {% csrf_token %}
+            <label class="form-check-label small"><input type="checkbox" name="restock" value="1" class="form-check-input me-1" checked>Lagerbestand zurückbuchen</label>
+            <button type="submit" class="btn btn-sm btn-danger rounded-pill px-3"><i class="bi bi-x-octagon me-1"></i>Storno &amp; Gutschrift ausführen</button>
+        </form>
+        {% endif %}
+        <button type="button" onclick="window.print()" class="btn btn-sm btn-primary rounded-pill px-3"><i class="bi bi-printer me-1"></i>Drucken / PDF</button>
+    </div>
+</div>
+
+<div class="card shadow-sm mx-auto ds-doc-sheet bg-white text-dark" style="max-width: 860px;">
+    <div class="card-body p-4 p-md-5">
+        <div class="row mb-4 pb-3 border-bottom align-items-start">
+            <div class="col-sm-7">
+                <h2 class="h3 fw-bold text-primary text-uppercase mb-1">{{ cfg.sender_name|default:cfg.shop_title }}</h2>
+                {% if cfg.sender_tagline %}<div class="small text-secondary">{{ cfg.sender_tagline }}</div>{% endif %}
+            </div>
+            <div class="col-sm-5 text-sm-end">
+                <div class="fw-bold fs-5 text-danger">STORNORECHNUNG / GUTSCHRIFT</div>
+                <div class="small font-monospace">{{ order.credit_note_number|default:"GS-"|add:order.order_number }}</div>
+                <div class="small text-secondary">zu Rechnung RE-{{ order.order_number }}</div>
+            </div>
+        </div>
+
+        <div class="mb-4">
+            <div class="fw-bold">{{ order.customer_name }}</div>
+            <div class="small" style="white-space: pre-line;">{{ order.billing_address|default:order.shipping_address }}</div>
+            {% if order.customer_email %}<div class="small text-secondary">{{ order.customer_email }}</div>{% endif %}
+        </div>
+
+        <div class="table-responsive mb-4">
+            <table class="table table-sm align-middle">
+                <thead class="table-light small text-uppercase text-secondary">
+                    <tr>
+                        <th>Pos.</th>
+                        <th>Bezeichnung</th>
+                        <th class="text-end">Menge</th>
+                        <th class="text-end">Einzelpreis</th>
+                        <th class="text-end">Gutschrift</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in order.items.all %}
+                    <tr>
+                        <td>{{ forloop.counter }}</td>
+                        <td class="fw-semibold">{{ item.product_title }}</td>
+                        <td class="text-end">-{{ item.quantity }}</td>
+                        <td class="text-end">{{ item.unit_price|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                        <td class="text-end text-danger fw-semibold">-{{ item.line_total|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="4" class="text-end small text-secondary">Nettobetrag:</td>
+                        <td class="text-end small">-{{ net_total|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    </tr>
+                    <tr>
+                        <td colspan="4" class="text-end small text-secondary">Enthaltene {{ vat_rate|floatformat:2 }}% MwSt.:</td>
+                        <td class="text-end small">-{{ vat_amount|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    </tr>
+                    <tr class="border-top border-dark border-2">
+                        <td colspan="4" class="text-end fw-bold">Gutschriftsbetrag (Brutto):</td>
+                        <td class="text-end fw-bold fs-5 text-danger">-{{ order.total_gross|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+
+        <div class="small text-secondary border-top pt-3">
+            Hiermit stornieren wir die Rechnung RE-{{ order.order_number }} vollständig. Ein bereits gezahlter Betrag wird über die ursprüngliche Zahlungsart erstattet.
+        </div>
+    </div>
+</div>
+{% endblock %}

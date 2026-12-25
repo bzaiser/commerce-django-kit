@@ -1,0 +1,101 @@
+{% extends "design_studio/layouts/base.html" %}
+{% block title %}Lieferschein {{ order.order_number }}{% endblock %}
+{% block extra_css %}
+<style>
+@media print {
+    body, .ds-doc-sheet { background: #ffffff !important; color: #111827 !important; }
+    .ds-doc-sheet { box-shadow: none !important; border: 0 !important; max-width: 100% !important; }
+    .navbar, .sidebar, .ds-sidebar, .ds-topbar, .d-print-none { display: none !important; }
+}
+</style>
+{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3 d-print-none">
+    <a href="{% url 'commerce_kit:orders' %}" class="btn btn-sm btn-outline-secondary rounded-pill"><i class="bi bi-arrow-left me-1"></i>Zurück zu Aufträgen</a>
+    <div class="d-flex gap-2">
+        <a href="{% url 'commerce_kit:order_label' order.id %}" class="btn btn-sm btn-outline-secondary rounded-pill"><i class="bi bi-upc-scan me-1"></i>DHL Label</a>
+        <button type="button" onclick="window.print()" class="btn btn-sm btn-primary rounded-pill px-3"><i class="bi bi-printer me-1"></i>Lieferschein drucken / PDF</button>
+    </div>
+</div>
+
+<div class="card shadow-sm mx-auto ds-doc-sheet bg-white text-dark" style="max-width: 860px;">
+    <div class="card-body p-4 p-md-5">
+        <div class="row mb-4 pb-3 border-bottom align-items-start">
+            <div class="col-sm-7">
+                <h2 class="h3 fw-bold text-primary text-uppercase mb-1">{{ cfg.sender_name|default:cfg.shop_title }}</h2>
+                {% if cfg.sender_tagline %}<div class="small text-secondary">{{ cfg.sender_tagline }}</div>{% endif %}
+            </div>
+            <div class="col-sm-5 text-sm-end small text-secondary">
+                <div class="fw-bold fs-5 text-dark">LIEFERSCHEIN</div>
+                <div>Beleg ohne Preisangaben</div>
+            </div>
+        </div>
+
+        <div class="row mb-4">
+            <div class="col-sm-7">
+                {% if cfg.sender_name or cfg.sender_address %}
+                <div class="small text-secondary border-bottom pb-1 mb-2" style="font-size: 0.72rem;">
+                    {{ cfg.sender_name|default:cfg.shop_title }}{% if cfg.sender_address %} · {{ cfg.sender_address|linebreaksbr|striptags }}{% endif %}
+                </div>
+                {% endif %}
+                <div class="small text-uppercase text-secondary fw-semibold">Lieferadresse</div>
+                <div class="fw-bold">{{ order.customer_name }}</div>
+                <div class="small" style="white-space: pre-line;">{{ order.shipping_address|default:"(Keine Lieferadresse hinterlegt)" }}</div>
+            </div>
+            <div class="col-sm-5 text-sm-end small">
+                <div><strong>Lieferschein-Nr.:</strong> <span class="font-monospace">LS-{{ order.order_number }}</span></div>
+                <div><strong>Bestellnummer:</strong> <span class="font-monospace">{{ order.order_number }}</span></div>
+                <div><strong>Datum:</strong> {{ order.created_at|date:"d.m.Y" }}</div>
+                {% if shipment %}
+                <div><strong>Versand:</strong> {{ shipment.carrier }}{% if shipment.tracking_number %} ({{ shipment.tracking_number }}){% endif %}</div>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="table-responsive mb-4">
+            <table class="table table-sm align-middle">
+                <thead class="table-light text-uppercase small text-secondary">
+                    <tr>
+                        <th style="width: 48px;">Pos.</th>
+                        <th>Artikel / Beschreibung</th>
+                        <th>SKU</th>
+                        <th class="text-end" style="width: 90px;">Menge</th>
+                        <th class="text-center" style="width: 72px;">Geprüft</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in items %}
+                    <tr>
+                        <td>{{ forloop.counter }}</td>
+                        <td>
+                            <div class="fw-semibold">{{ item.product_title }}</div>
+                            {% if item.serial_codes %}
+                            <div class="small text-secondary font-monospace">Serien-Nr.: {{ item.serial_codes|join:", " }}</div>
+                            {% endif %}
+                        </td>
+                        <td class="small font-monospace text-secondary">{{ item.sku|default:"—" }}</td>
+                        <td class="text-end fw-bold">{{ item.quantity }}</td>
+                        <td class="text-center"><span class="d-inline-block border border-dark rounded-1" style="width:16px;height:16px;"></span></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div class="small text-secondary border-top pt-3 mb-4">
+            Bitte überprüfen Sie die Sendung sofort nach Erhalt auf Vollständigkeit und Unversehrtheit. Bei Rückfragen erreichen Sie uns{% if cfg.sender_email %} unter {{ cfg.sender_email }}{% endif %}.
+        </div>
+
+        <div class="row border-top pt-3 text-secondary" style="font-size: 0.78rem;">
+            <div class="col-6">
+                <div class="fw-bold text-dark">{{ cfg.sender_name|default:cfg.shop_title }}</div>
+                {% if cfg.sender_address %}<div style="white-space: pre-line;">{{ cfg.sender_address }}</div>{% endif %}
+            </div>
+            <div class="col-6 text-end">
+                {% if cfg.sender_email %}<div>E-Mail: {{ cfg.sender_email }}</div>{% endif %}
+                {% if cfg.sender_phone %}<div>Tel: {{ cfg.sender_phone }}</div>{% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

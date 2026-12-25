@@ -484,12 +484,15 @@ def book_order_to_finance(order: Order, user=None) -> bool:
     if order.finance_booked or not apps.is_installed("finance_kit"):
         return False
     try:
-        from finance_kit.models import LedgerEntry
+        from finance_kit.models import FinanceSettings, LedgerEntry
         from finance_kit.services import next_doc_number
     except Exception:
         return False
     if order.total_gross <= Decimal("0.00"):
         return False
+    cfg = CommerceSettings.get_solo()
+    fcfg = FinanceSettings.get_solo()
+    tax_rate = Decimal("0.00") if fcfg.small_business_rule else (cfg.default_vat_rate or Decimal("19.00"))
     _, created = LedgerEntry.objects.get_or_create(
         source_ref=f"commerce_order:{order.id}:income",
         defaults={
@@ -497,6 +500,7 @@ def book_order_to_finance(order: Order, user=None) -> bool:
             "entry_type": "income",
             "sphere": "wirtschaftlich",
             "amount": order.total_gross,
+            "tax_rate": tax_rate,
             "description": f"Bestellung {order.order_number}: {order.customer_name}"[:220],
             "category_name": "Verkauf / Shop",
             "receipt_number": next_doc_number("BEL", LedgerEntry, "receipt_number"),
@@ -510,6 +514,103 @@ def book_order_to_finance(order: Order, user=None) -> bool:
     order.finance_booked = True
     order.save(update_fields=["finance_booked"])
     return created
+
+
+def mark_order_paid(order: Order, user=None, is_paid: bool = True, payment_reference: str = "", auto_book: bool = True) -> Order:
+    """Mark order paid or unpaid; optionally auto-book income into finance_kit."""
+    order.is_paid = bool(is_paid)
+    if order.is_paid:
+        if not order.paid_at:
+            order.paid_at = timezone.now()
+        if payment_reference:
+            order.payment_reference = payment_reference[:120]
+        if order.status == "new":
+            order.status = "paid"
+    else:
+        order.paid_at = None
+        if order.status == "paid":
+            order.status = "new"
+    order.save(update_fields=["is_paid", "paid_at", "payment_reference", "status"])
+    if order.is_paid and auto_book and apps.is_installed("finance_kit") and not order.finance_booked:
+        book_order_to_finance(order, user=user)
+    return order
+
+
+def send_dunning_email(order: Order, level: int | None = None, fee: Decimal = Decimal("0.00")) -> bool:
+    """Increase dunning level, store fee & timestamp, and email dunning reminder to customer."""
+    next_lvl = max(1, min(3, int(level) if level is not None else (order.dunning_level + 1)))
+    order.dunning_level = next_lvl
+    order.last_dunning_at = timezone.now()
+    if fee and fee > Decimal("0.00"):
+        order.dunning_fee = max(order.dunning_fee or Decimal("0.00"), fee)
+    order.save(update_fields=["dunning_level", "last_dunning_at", "dunning_fee"])
+
+    recipient = (order.customer_email or "").strip()
+    if not recipient:
+        return False
+    try:
+        from django.conf import settings
+        from django.core.mail import send_mail
+
+        cfg = CommerceSettings.get_solo()
+        cur = cfg.currency_symbol or "€"
+        title = order.dunning_label
+        subject = f"{title} zu Rechnung RE-{order.order_number}"
+        fee_line = f"inkl. Mahngebühr: {order.dunning_fee:.2f} {cur}\n" if order.dunning_fee > 0 else ""
+        body = (
+            f"Guten Tag {order.customer_name},\n\n"
+            f"zu Ihrer Bestellung {order.order_number} (Rechnung RE-{order.order_number}) konnten wir bisher leider keinen Zahlungseingang feststellen.\n"
+            f"Offener Betrag: {order.total_with_dunning:.2f} {cur}\n"
+            f"{fee_line}"
+            f"Bitte überweisen Sie den offenen Betrag innerhalb von 7 Tagen.\n\n"
+            f"Sollte sich Ihre Zahlung mit diesem Schreiben gekreuzt haben, betrachten Sie diese Nachricht bitte als gegenstandslos.\n\n"
+            f"Mit freundlichen Grüßen\n{cfg.sender_name or cfg.shop_title}"
+        )
+        send_mail(
+            subject=subject,
+            message=body,
+            from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@localhost"),
+            recipient_list=[recipient],
+            fail_silently=True,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def cancel_order_with_credit_note(order: Order, user=None, restock: bool = True) -> Order:
+    """Cancel an order, assign credit note number (GS-...), optionally restock & GoBD-cancel in finance_kit."""
+    if not order.credit_note_number:
+        order.credit_note_number = f"GS-{order.order_number}"[:40]
+    order.status = "cancelled"
+    order.save(update_fields=["status", "credit_note_number"])
+
+    if restock:
+        for item in order.items.select_related("product").all():
+            if not item.product_id:
+                continue
+            ref = f"credit_note:{order.order_number}"
+            if not StockMovement.objects.filter(product=item.product, reference=ref, movement_type="in").exists():
+                record_stock_movement(
+                    product=item.product,
+                    movement_type="in",
+                    quantity=item.quantity,
+                    note=f"Retoure / Gutschrift {order.credit_note_number}",
+                    reference=ref,
+                    user=user,
+                )
+
+    if order.finance_booked and apps.is_installed("finance_kit"):
+        try:
+            from finance_kit.models import LedgerEntry
+            from finance_kit.services import cancel_ledger_entry
+
+            entry = LedgerEntry.objects.filter(source_ref=f"commerce_order:{order.id}:income", is_cancelled=False).first()
+            if entry:
+                cancel_ledger_entry(entry, user=user)
+        except Exception:
+            pass
+    return order
 
 
 def send_order_confirmation(order: Order) -> bool:

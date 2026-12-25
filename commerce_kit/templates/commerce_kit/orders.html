@@ -25,18 +25,40 @@
         </form>
     </div>
 
+    <div class="d-flex flex-wrap gap-2 mb-3">
+        <a href="?payment=open" class="badge text-bg-warning text-decoration-none px-3 py-2 rounded-pill">
+            <i class="bi bi-hourglass-split me-1"></i>Offene Posten: {{ open_count }} ({{ open_amount|floatformat:2 }} {{ cfg.currency_symbol }})
+        </a>
+        {% if overdue_count > 0 %}
+        <a href="?payment=overdue" class="badge text-bg-danger text-decoration-none px-3 py-2 rounded-pill">
+            <i class="bi bi-exclamation-octagon me-1"></i>Überfällig: {{ overdue_count }}
+        </a>
+        {% endif %}
+        {% if payment_filter != 'all' %}
+        <a href="{% url 'commerce_kit:orders' %}" class="badge bg-body-secondary text-body border text-decoration-none px-3 py-2 rounded-pill">Filter zurücksetzen ×</a>
+        {% endif %}
+    </div>
+
     <form method="get" class="card shadow-sm mb-3">
         <div class="card-body py-2 row g-2 align-items-center">
-            <div class="col-md-5">
+            <div class="col-md-4">
                 <div class="input-group input-group-sm">
                     <span class="input-group-text"><i class="bi bi-search"></i></span>
                     <input type="search" name="q" value="{{ q }}" class="form-control" placeholder="Bestell-ID, Kunde oder E-Mail suchen...">
                 </div>
             </div>
-            <div class="col-md-3">
+            <div class="col-md-2">
                 <select name="status" class="form-select form-select-sm" onchange="this.form.submit()">
-                    <option value="">Status: Alle anzeigen</option>
+                    <option value="">Status: Alle</option>
                     {% for sk, sl in status_choices %}<option value="{{ sk }}" {% if status_filter == sk %}selected{% endif %}>{{ sl }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-2">
+                <select name="payment" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="all" {% if payment_filter == 'all' %}selected{% endif %}>Zahlung: Alle</option>
+                    <option value="open" {% if payment_filter == 'open' %}selected{% endif %}>Offen (unbezahlt)</option>
+                    <option value="overdue" {% if payment_filter == 'overdue' %}selected{% endif %}>Überfällig</option>
+                    <option value="paid" {% if payment_filter == 'paid' %}selected{% endif %}>Bezahlt</option>
                 </select>
             </div>
             <div class="col-md-2">
@@ -59,14 +81,36 @@
     <div class="card shadow-sm">
         <div class="table-responsive">
             <table class="table table-sm table-hover align-middle mb-0">
-                <thead><tr><th>Bestell-ID</th><th>Kunde &amp; Lieferung</th><th>Bestellte Artikel</th><th class="text-end">Summe</th><th>Datum</th><th>Status</th><th class="text-end">Aktionen</th></tr></thead>
+                <thead><tr><th>Bestell-ID</th><th>Kunde &amp; Lieferung</th><th>Bestellte Artikel</th><th class="text-end">Summe</th><th>Zahlung</th><th>Datum</th><th>Status</th><th class="text-end">Aktionen</th></tr></thead>
                 <tbody>
                     {% for o in orders %}
                     <tr>
-                        <td class="font-monospace fw-semibold text-primary">{{ o.order_number }}</td>
+                        <td class="font-monospace fw-semibold text-primary">
+                            {{ o.order_number }}
+                            {% if o.credit_note_number %}<div class="small text-danger">{{ o.credit_note_number }}</div>{% endif %}
+                        </td>
                         <td><div class="fw-semibold">{{ o.customer_name }}</div><div class="small text-muted">{{ o.customer_email }}</div></td>
                         <td class="small">{% for i in o.items.all %}<div>{{ i.quantity }}× {{ i.product_title }}</div>{% endfor %}</td>
                         <td class="text-end fw-bold text-nowrap">{{ o.total_gross|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                        <td class="text-nowrap">
+                            <form method="post" action="{% url 'commerce_kit:order_toggle_paid' o.id %}" class="d-inline m-0">
+                                {% csrf_token %}
+                                {% if o.status == 'cancelled' %}
+                                <span class="badge text-bg-secondary">Storniert</span>
+                                {% elif o.is_paid %}
+                                <button type="submit" class="btn btn-sm btn-success rounded-pill py-0 px-2" title="Als offen markieren"><i class="bi bi-check-circle me-1"></i>Bezahlt</button>
+                                {% elif o.is_overdue %}
+                                <button type="submit" class="btn btn-sm btn-danger rounded-pill py-0 px-2" title="Als bezahlt markieren"><i class="bi bi-exclamation-circle me-1"></i>Überfällig</button>
+                                {% else %}
+                                <button type="submit" class="btn btn-sm btn-outline-warning rounded-pill py-0 px-2" title="Als bezahlt markieren">Offen</button>
+                                {% endif %}
+                            </form>
+                            {% if o.dunning_level > 0 %}
+                            <div class="small text-danger mt-1">Mahnung {{ o.dunning_level }}</div>
+                            {% elif o.due_date and not o.is_paid and o.status != 'cancelled' %}
+                            <div class="small text-muted">Fällig: {{ o.due_date|date:"d.m.Y" }}</div>
+                            {% endif %}
+                        </td>
                         <td class="small text-muted text-nowrap">{{ o.created_at|date:"d.m.Y H:i" }}</td>
                         <td>
                             <form method="post" class="d-inline">
@@ -80,25 +124,21 @@
                         </td>
                         <td class="text-end text-nowrap">
                             <a href="{% url 'commerce_kit:order_invoice' o.id %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2 me-1" title="Rechnung drucken"><i class="bi bi-receipt me-1"></i>Rechnung</a>
+                            <a href="{% url 'commerce_kit:order_delivery_note' o.id %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2 me-1" title="Lieferschein ohne Preise"><i class="bi bi-file-earmark-check me-1"></i>Lieferschein</a>
                             {% if cfg.enable_shipping %}
                             <a href="{% url 'commerce_kit:order_label' o.id %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2 me-1" title="DHL Versandlabel drucken"><i class="bi bi-upc-scan me-1"></i>DHL Label</a>
                             {% endif %}
+                            {% if not o.is_paid and o.status != 'cancelled' %}
+                            <a href="{% url 'commerce_kit:order_dunning' o.id %}" class="btn btn-sm btn-outline-warning rounded-pill py-0 px-2 me-1" title="Mahnung / Zahlungserinnerung"><i class="bi bi-envelope-exclamation"></i></a>
+                            {% endif %}
+                            <a href="{% url 'commerce_kit:order_credit_note' o.id %}" class="btn btn-sm btn-outline-danger rounded-pill py-0 px-2 me-1" title="Storno / Gutschrift"><i class="bi bi-x-octagon"></i></a>
                             {% if cfg.enable_production %}
                             <form method="post" action="{% url 'commerce_kit:order_to_production' o.id %}" class="d-inline me-1">
                                 {% csrf_token %}
                                 <button type="submit" class="btn btn-sm btn-outline-info rounded-pill py-0 px-2" title="In Produktion / Kanban geben"><i class="bi bi-kanban"></i></button>
                             </form>
                             {% endif %}
-                            {% if cfg.enable_shipping %}
-                            <form method="post" class="d-inline-flex gap-1 align-items-center me-1">
-                                {% csrf_token %}
-                                <input type="hidden" name="action" value="shipment">
-                                <input type="hidden" name="pk" value="{{ o.id }}">
-                                <input type="text" name="tracking_number" class="form-control form-control-sm py-0 px-1" style="width:110px;" placeholder="Tracking-Nr.">
-                                <button type="submit" class="btn btn-sm btn-outline-primary rounded-pill py-0 px-2" title="Als versendet markieren"><i class="bi bi-truck"></i></button>
-                            </form>
-                            {% endif %}
-                            {% if has_finance_kit and not o.finance_booked %}
+                            {% if has_finance_kit and not o.finance_booked and o.status != 'cancelled' %}
                             <form method="post" action="{% url 'commerce_kit:order_to_finance' o.id %}" class="d-inline">
                                 {% csrf_token %}
                                 <button type="submit" class="btn btn-sm btn-outline-success rounded-pill py-0 px-2" title="Ins Finanzjournal übernehmen"><i class="bi bi-journal-arrow-up"></i></button>
@@ -109,7 +149,7 @@
                         </td>
                     </tr>
                     {% empty %}
-                    <tr><td colspan="7" class="text-center text-muted py-4">Keine Aufträge gefunden.</td></tr>
+                    <tr><td colspan="8" class="text-center text-muted py-4">Keine Aufträge gefunden.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>

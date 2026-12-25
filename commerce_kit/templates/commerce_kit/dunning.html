@@ -1,0 +1,97 @@
+{% extends "design_studio/layouts/base.html" %}
+{% block title %}{{ order.dunning_label }} – {{ order.order_number }}{% endblock %}
+{% block extra_css %}
+<style>
+@media print {
+    body, .ds-doc-sheet { background: #ffffff !important; color: #111827 !important; }
+    .ds-doc-sheet { box-shadow: none !important; border: 0 !important; max-width: 100% !important; }
+    .navbar, .sidebar, .ds-sidebar, .ds-topbar, .d-print-none { display: none !important; }
+}
+</style>
+{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 d-print-none">
+    <a href="{% url 'commerce_kit:orders' %}" class="btn btn-sm btn-outline-secondary rounded-pill"><i class="bi bi-arrow-left me-1"></i>Zurück zu Aufträgen</a>
+    <div class="d-flex flex-wrap align-items-center gap-2">
+        {% if not order.is_paid and order.status != 'cancelled' %}
+        <form method="post" class="d-inline-flex align-items-center gap-2 m-0">
+            {% csrf_token %}
+            <select name="level" class="form-select form-select-sm" style="width:auto;">
+                <option value="1" {% if next_level == 1 %}selected{% endif %}>Stufe 1: Zahlungserinnerung</option>
+                <option value="2" {% if next_level == 2 %}selected{% endif %}>Stufe 2: 1. Mahnung</option>
+                <option value="3" {% if next_level == 3 %}selected{% endif %}>Stufe 3: 2. Mahnung (Letzte Frist)</option>
+            </select>
+            <input type="text" name="dunning_fee" value="{{ default_fee|floatformat:2 }}" class="form-control form-control-sm" style="width:90px;" title="Mahngebühr">
+            <button type="submit" class="btn btn-sm btn-warning rounded-pill px-3"><i class="bi bi-envelope-exclamation me-1"></i>Mahnung erstellen &amp; senden</button>
+        </form>
+        {% endif %}
+        <button type="button" onclick="window.print()" class="btn btn-sm btn-primary rounded-pill px-3"><i class="bi bi-printer me-1"></i>Drucken / PDF</button>
+    </div>
+</div>
+
+<div class="card shadow-sm mx-auto ds-doc-sheet bg-white text-dark" style="max-width: 860px;">
+    <div class="card-body p-4 p-md-5">
+        <div class="row mb-4 pb-3 border-bottom align-items-start">
+            <div class="col-sm-7">
+                <h2 class="h3 fw-bold text-primary text-uppercase mb-1">{{ cfg.sender_name|default:cfg.shop_title }}</h2>
+                {% if cfg.sender_tagline %}<div class="small text-secondary">{{ cfg.sender_tagline }}</div>{% endif %}
+            </div>
+            <div class="col-sm-5 text-sm-end">
+                <span class="badge text-bg-danger fs-6">{{ order.dunning_label|default:"Zahlungserinnerung" }}</span>
+                <div class="small text-secondary mt-1">Datum: {% if order.last_dunning_at %}{{ order.last_dunning_at|date:"d.m.Y" }}{% else %}{% now "d.m.Y" %}{% endif %}</div>
+            </div>
+        </div>
+
+        <div class="mb-4">
+            <div class="fw-bold">{{ order.customer_name }}</div>
+            <div class="small" style="white-space: pre-line;">{{ order.billing_address|default:order.shipping_address }}</div>
+            {% if order.customer_email %}<div class="small text-secondary">{{ order.customer_email }}</div>{% endif %}
+        </div>
+
+        <h3 class="h5 fw-bold mb-3">{{ order.dunning_label }} zu Rechnung RE-{{ order.order_number }}</h3>
+        <p class="small">Guten Tag {{ order.customer_name }},</p>
+        <p class="small">
+            bei der Prüfung unserer Buchhaltung haben wir festgestellt, dass die nachfolgende Rechnung
+            {% if order.due_date %}(fällig am <strong>{{ order.due_date|date:"d.m.Y" }}</strong>){% endif %}
+            bisher noch nicht beglichen wurde:
+        </p>
+
+        <table class="table table-bordered table-sm small mb-4">
+            <thead class="table-light">
+                <tr>
+                    <th>Rechnungsnr.</th>
+                    <th>Rechnungsdatum</th>
+                    <th>Fällig am</th>
+                    <th class="text-end">Rechnungsbetrag</th>
+                    {% if order.dunning_fee > 0 %}<th class="text-end">Mahngebühr</th>{% endif %}
+                    <th class="text-end">Gesamt offen</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td class="font-monospace fw-semibold">RE-{{ order.order_number }}</td>
+                    <td>{{ order.created_at|date:"d.m.Y" }}</td>
+                    <td>{{ order.due_date|date:"d.m.Y"|default:"sofort" }}</td>
+                    <td class="text-end">{{ order.total_gross|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    {% if order.dunning_fee > 0 %}<td class="text-end">{{ order.dunning_fee|floatformat:2 }} {{ cfg.currency_symbol }}</td>{% endif %}
+                    <td class="text-end fw-bold text-danger">{{ order.total_with_dunning|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p class="small">
+            Bitte überweisen Sie den offenen Gesamtbetrag von <strong>{{ order.total_with_dunning|floatformat:2 }} {{ cfg.currency_symbol }}</strong>
+            innerhalb von <strong>7 Tagen</strong> unter Angabe der Rechnungsnummer <span class="font-monospace">RE-{{ order.order_number }}</span>
+            {% if iban %} auf unser Konto <strong>IBAN {{ iban }}</strong>{% if bic %} (BIC {{ bic }}){% endif %}{% endif %}.
+        </p>
+        <p class="small text-secondary">
+            Sollte sich Ihre Zahlung mit diesem Schreiben gekreuzt haben, betrachten Sie diese Erinnerung bitte als gegenstandslos.
+        </p>
+
+        <div class="mt-4 pt-3 border-top small text-secondary">
+            Mit freundlichen Grüßen<br>
+            <strong>{{ cfg.sender_name|default:cfg.shop_title }}</strong>
+        </div>
+    </div>
+</div>
+{% endblock %}

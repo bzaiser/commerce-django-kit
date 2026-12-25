@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal
 
 from django.conf import settings
@@ -252,13 +253,44 @@ class Order(models.Model):
     discount_amount = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("0.00"))
     total_gross = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
     payment_method = models.CharField(max_length=40, blank=True, default="Rechnung / Vorkasse")
+    due_date = models.DateField(null=True, blank=True, db_index=True)
     is_paid = models.BooleanField(default=False, db_index=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    payment_reference = models.CharField(max_length=120, blank=True, default="")
+    dunning_level = models.PositiveSmallIntegerField(default=0)
+    last_dunning_at = models.DateTimeField(null=True, blank=True)
+    dunning_fee = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("0.00"))
+    credit_note_number = models.CharField(max_length=40, blank=True, default="")
     finance_booked = models.BooleanField(default=False)
     notes = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
         ordering = ["-created_at", "-id"]
+
+    def save(self, *args, **kwargs):
+        if not self.due_date and not self.pk:
+            self.due_date = timezone.localdate() + timedelta(days=14)
+        super().save(*args, **kwargs)
+
+    @property
+    def is_overdue(self) -> bool:
+        if self.is_paid or self.status == "cancelled" or not self.due_date:
+            return False
+        return self.due_date < timezone.localdate()
+
+    @property
+    def dunning_label(self) -> str:
+        return {
+            0: "Keine Mahnung",
+            1: "Zahlungserinnerung",
+            2: "1. Mahnung",
+            3: "2. Mahnung (Letzte Frist)",
+        }.get(self.dunning_level, f"{self.dunning_level}. Mahnung")
+
+    @property
+    def total_with_dunning(self) -> Decimal:
+        return ((self.total_gross or Decimal("0.00")) + (self.dunning_fee or Decimal("0.00"))).quantize(Decimal("0.01"))
 
     def recalculate_total(self, save: bool = True) -> Decimal:
         items_sum = sum((i.line_total for i in self.items.all()), Decimal("0.00"))
