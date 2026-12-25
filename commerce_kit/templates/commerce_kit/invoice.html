@@ -1,51 +1,90 @@
 {% extends "design_studio/layouts/base.html" %}
 {% block title %}Rechnung {{ order.order_number }}{% endblock %}
+{% block extra_css %}
+<style>
+@media print {
+    body, .ds-invoice-sheet { background: #ffffff !important; color: #111827 !important; }
+    .ds-invoice-sheet { box-shadow: none !important; border: 0 !important; max-width: 100% !important; }
+    .navbar, .sidebar, .ds-sidebar, .ds-topbar, .d-print-none { display: none !important; }
+}
+</style>
+{% endblock %}
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3 d-print-none">
     <a href="{% url 'commerce_kit:orders' %}" class="btn btn-sm btn-outline-secondary rounded-pill"><i class="bi bi-arrow-left me-1"></i>Zurück zu Aufträgen</a>
-    <button type="button" onclick="window.print()" class="btn btn-sm btn-primary rounded-pill"><i class="bi bi-printer me-1"></i>Rechnung drucken / PDF</button>
+    <button type="button" onclick="window.print()" class="btn btn-sm btn-primary rounded-pill px-3"><i class="bi bi-printer me-1"></i>Drucken / Als PDF speichern</button>
 </div>
 
-<div class="card shadow-sm mx-auto" style="max-width: 820px;">
+<div class="card shadow-sm mx-auto ds-invoice-sheet bg-white text-dark" style="max-width: 860px;">
     <div class="card-body p-4 p-md-5">
-        <div class="row mb-4 pb-3 border-bottom">
-            <div class="col-sm-6">
-                <h2 class="h4 fw-bold text-primary mb-1">{{ cfg.sender_name|default:cfg.shop_title }}</h2>
-                {% if cfg.sender_address %}<div class="small text-muted" style="white-space: pre-line;">{{ cfg.sender_address }}</div>{% endif %}
-                <div class="small text-muted mt-1">
-                    {% if cfg.sender_email %}{{ cfg.sender_email }}{% endif %}
-                    {% if cfg.sender_phone %} · {{ cfg.sender_phone }}{% endif %}
+        <!-- Kopfbereich -->
+        <div class="row mb-4 pb-3 border-bottom align-items-start">
+            <div class="col-sm-7">
+                <h2 class="h3 fw-bold text-primary text-uppercase mb-1">{{ cfg.sender_name|default:cfg.shop_title }}</h2>
+                {% if cfg.sender_tagline %}<div class="small text-secondary">{{ cfg.sender_tagline }}</div>{% endif %}
+            </div>
+            <div class="col-sm-5 text-sm-end small text-secondary mt-2 mt-sm-0">
+                <div class="fw-semibold text-dark">{{ cfg.sender_name|default:cfg.shop_title }}</div>
+                {% if cfg.sender_address %}<div style="white-space: pre-line;">{{ cfg.sender_address }}</div>{% endif %}
+                {% if cfg.sender_email %}<div>E-Mail: {{ cfg.sender_email }}</div>{% endif %}
+                {% if cfg.sender_phone %}<div>Tel: {{ cfg.sender_phone }}</div>{% endif %}
+            </div>
+        </div>
+
+        <!-- DIN-5008 Empfänger & Zahlungsart -->
+        <div class="row mb-4 align-items-start">
+            <div class="col-sm-7">
+                {% if cfg.sender_name or cfg.sender_address %}
+                <div class="small text-secondary border-bottom pb-1 mb-2" style="font-size: 0.72rem;">
+                    {{ cfg.sender_name|default:cfg.shop_title }}{% if cfg.sender_address %} · {{ cfg.sender_address|linebreaksbr|striptags }}{% endif %}
                 </div>
-                {% if cfg.tax_id %}<div class="small text-muted">USt-IdNr.: {{ cfg.tax_id }}</div>{% endif %}
+                {% endif %}
+                <div class="fw-bold">{{ order.customer_name }}</div>
+                {% if order.billing_address %}
+                <div class="small" style="white-space: pre-line;">{{ order.billing_address }}</div>
+                {% elif order.shipping_address %}
+                <div class="small" style="white-space: pre-line;">{{ order.shipping_address }}</div>
+                {% endif %}
+                {% if order.customer_email %}<div class="small text-secondary">{{ order.customer_email }}</div>{% endif %}
             </div>
-            <div class="col-sm-6 text-sm-end mt-3 mt-sm-0">
-                <h3 class="h5 fw-bold mb-1">RECHNUNG</h3>
-                <div class="small">Rechnungs-/Auftragsnr.: <span class="font-monospace fw-semibold">{{ order.order_number }}</span></div>
-                <div class="small text-muted">Datum: {{ order.created_at|date:"d.m.Y" }}</div>
-                <div class="small text-muted">Zahlungsart: {{ order.payment_method }}</div>
+            <div class="col-sm-5 text-sm-end mt-3 mt-sm-0">
+                <div class="text-uppercase text-secondary small fw-semibold">Zahlungsart</div>
+                <div class="fw-bold">{{ order.payment_method|default:"Rechnung / Vorkasse" }}</div>
             </div>
         </div>
 
-        <div class="mb-4">
-            <div class="small text-uppercase text-muted fw-semibold mb-1">Rechnungsempfänger</div>
-            <div class="fw-bold">{{ order.customer_name }}</div>
-            {% if order.billing_address %}
-            <div class="small" style="white-space: pre-line;">{{ order.billing_address }}</div>
-            {% elif order.shipping_address %}
-            <div class="small" style="white-space: pre-line;">{{ order.shipping_address }}</div>
-            {% endif %}
-            {% if order.customer_email %}<div class="small text-muted">{{ order.customer_email }}</div>{% endif %}
+        <!-- 4-Spalten-Meta-Box -->
+        <div class="table-responsive mb-4">
+            <table class="table table-bordered table-sm mb-0 small">
+                <thead class="table-light text-uppercase text-secondary">
+                    <tr>
+                        <th>Rechnungsnummer</th>
+                        <th>Rechnungsdatum</th>
+                        <th>Bestellnummer</th>
+                        <th>Lieferdatum</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td class="fw-bold font-monospace">RE-{{ order.order_number }}</td>
+                        <td>{{ order.created_at|date:"d.m.Y" }}</td>
+                        <td class="font-monospace">{{ order.order_number }}</td>
+                        <td>{% with s=order.shipments.first %}{% if s and s.shipped_at %}{{ s.shipped_at|date:"d.m.Y" }}{% else %}{{ order.created_at|date:"d.m.Y" }}{% endif %}{% endwith %}</td>
+                    </tr>
+                </tbody>
+            </table>
         </div>
 
+        <!-- Positionen -->
         <div class="table-responsive mb-4">
             <table class="table table-sm align-middle">
-                <thead class="table-light">
+                <thead class="table-light text-uppercase small text-secondary">
                     <tr>
                         <th>Pos.</th>
-                        <th>Artikel</th>
+                        <th>Bezeichnung</th>
                         <th class="text-end">Menge</th>
                         <th class="text-end">Einzelpreis</th>
-                        <th class="text-end">Gesamt</th>
+                        <th class="text-end">Gesamtpreis</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -54,52 +93,67 @@
                         <td>{{ forloop.counter }}</td>
                         <td>
                             <div class="fw-semibold">{{ item.product_title }}</div>
-                            {% if item.sku %}<div class="small text-muted font-monospace">SKU: {{ item.sku }}</div>{% endif %}
+                            {% if item.sku %}<div class="small text-secondary font-monospace">SKU: {{ item.sku }}</div>{% endif %}
                         </td>
                         <td class="text-end">{{ item.quantity }}</td>
                         <td class="text-end">{{ item.unit_price|floatformat:2 }} {{ cfg.currency_symbol }}</td>
                         <td class="text-end fw-semibold">{{ item.line_total|floatformat:2 }} {{ cfg.currency_symbol }}</td>
                     </tr>
                     {% endfor %}
-                    {% if order.shipping_cost > 0 %}
-                    <tr>
-                        <td></td>
-                        <td>Versandkosten</td>
-                        <td class="text-end">1</td>
-                        <td class="text-end">{{ order.shipping_cost|floatformat:2 }} {{ cfg.currency_symbol }}</td>
-                        <td class="text-end">{{ order.shipping_cost|floatformat:2 }} {{ cfg.currency_symbol }}</td>
-                    </tr>
-                    {% endif %}
-                    {% if order.discount_amount > 0 %}
-                    <tr>
-                        <td></td>
-                        <td>Rabatt</td>
-                        <td class="text-end">1</td>
-                        <td class="text-end">-{{ order.discount_amount|floatformat:2 }} {{ cfg.currency_symbol }}</td>
-                        <td class="text-end text-success">-{{ order.discount_amount|floatformat:2 }} {{ cfg.currency_symbol }}</td>
-                    </tr>
-                    {% endif %}
                 </tbody>
                 <tfoot>
                     <tr>
-                        <td colspan="4" class="text-end text-muted small">Nettobetrag</td>
-                        <td class="text-end small">{{ net_total|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                        <td colspan="4" class="text-end text-secondary small">Zwischensumme (Netto):</td>
+                        <td class="text-end small fw-semibold">{{ net_total|floatformat:2 }} {{ cfg.currency_symbol }}</td>
                     </tr>
                     <tr>
-                        <td colspan="4" class="text-end text-muted small">Enthaltene MwSt. ({{ vat_rate|floatformat:2 }}%)</td>
-                        <td class="text-end small">{{ vat_amount|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                        <td colspan="4" class="text-end text-secondary small">Versandkosten:</td>
+                        <td class="text-end small fw-semibold">{% if order.shipping_cost > 0 %}{{ order.shipping_cost|floatformat:2 }} {{ cfg.currency_symbol }}{% else %}0,00 {{ cfg.currency_symbol }} (Kostenlos){% endif %}</td>
                     </tr>
-                    <tr class="table-light">
-                        <td colspan="4" class="text-end fw-bold">Gesamtbetrag (Brutto)</td>
-                        <td class="text-end fw-bold fs-6">{{ order.total_gross|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    {% if order.discount_amount > 0 %}
+                    <tr>
+                        <td colspan="4" class="text-end text-secondary small">Rabatt{% if order.discount_code %} ({{ order.discount_code }}){% endif %}:</td>
+                        <td class="text-end small text-success fw-semibold">-{{ order.discount_amount|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    </tr>
+                    {% endif %}
+                    <tr>
+                        <td colspan="4" class="text-end text-secondary small fst-italic">Darin enthaltene {{ vat_rate|floatformat:2 }}% MwSt.:</td>
+                        <td class="text-end small fst-italic">{{ vat_amount|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                    </tr>
+                    <tr class="border-top border-dark border-2">
+                        <td colspan="4" class="text-end fw-bold fs-6">Rechnungsbetrag (Brutto):</td>
+                        <td class="text-end fw-bold fs-5 text-primary">{{ order.total_gross|floatformat:2 }} {{ cfg.currency_symbol }}</td>
                     </tr>
                 </tfoot>
             </table>
         </div>
 
-        {% if order.notes %}
-        <div class="small text-muted border-top pt-3"><strong>Hinweis:</strong> {{ order.notes }}</div>
+        {% if cfg.invoice_footer_note %}
+        <div class="small text-secondary border-top pt-3 mb-4" style="white-space: pre-line;">{{ cfg.invoice_footer_note }}</div>
+        {% elif order.notes %}
+        <div class="small text-secondary border-top pt-3 mb-4"><strong>Hinweis:</strong> {{ order.notes }}</div>
+        {% else %}
+        <div class="small text-secondary border-top pt-3 mb-4">Vielen Dank für Ihren Einkauf! Bei Fragen wenden Sie sich jederzeit gerne an unseren Support{% if cfg.sender_email %} unter {{ cfg.sender_email }}{% endif %}.</div>
         {% endif %}
+
+        <!-- 3-Spalten-Geschäftsfußzeile -->
+        <div class="row border-top pt-3 text-secondary" style="font-size: 0.78rem;">
+            <div class="col-4">
+                <div class="fw-bold text-dark">{{ cfg.sender_name|default:cfg.shop_title }}</div>
+                {% if cfg.managing_director %}<div>Geschäftsführer: {{ cfg.managing_director }}</div>{% endif %}
+                {% if cfg.sender_address %}<div style="white-space: pre-line;">{{ cfg.sender_address }}</div>{% endif %}
+            </div>
+            <div class="col-4">
+                <div class="fw-bold text-dark">Handelsregister</div>
+                {% if cfg.commercial_register %}<div>Registergericht: {{ cfg.commercial_register }}</div>{% endif %}
+                {% if cfg.tax_id %}<div>USt-IdNr.: {{ cfg.tax_id }}</div>{% endif %}
+            </div>
+            <div class="col-4">
+                <div class="fw-bold text-dark">Support &amp; Kontakt</div>
+                {% if cfg.sender_email %}<div>E-Mail: {{ cfg.sender_email }}</div>{% endif %}
+                {% if cfg.sender_phone %}<div>Tel: {{ cfg.sender_phone }}</div>{% endif %}
+            </div>
+        </div>
     </div>
 </div>
 {% endblock %}

@@ -43,10 +43,14 @@
             <div class="fw-semibold small mb-2"><i class="bi bi-building me-1 text-primary"></i>Absender- &amp; Rechnungsdaten (für Rechnung &amp; Versandlabel)</div>
             <div class="row g-2">
                 <div class="col-md-4"><label class="form-label small">Absender / Firma</label><input type="text" name="sender_name" class="form-control form-control-sm" value="{{ cfg.sender_name }}" placeholder="{{ cfg.shop_title }}"></div>
+                <div class="col-md-4"><label class="form-label small">Untertitel / Tagline (Rechnung)</label><input type="text" name="sender_tagline" class="form-control form-control-sm" value="{{ cfg.sender_tagline }}" placeholder="z. B. Handmade Duftsticks &amp; NFC Aura"></div>
                 <div class="col-md-4"><label class="form-label small">E-Mail</label><input type="email" name="sender_email" class="form-control form-control-sm" value="{{ cfg.sender_email }}"></div>
-                <div class="col-md-2"><label class="form-label small">Telefon</label><input type="text" name="sender_phone" class="form-control form-control-sm" value="{{ cfg.sender_phone }}"></div>
-                <div class="col-md-2"><label class="form-label small">USt-IdNr. / StNr.</label><input type="text" name="tax_id" class="form-control form-control-sm" value="{{ cfg.tax_id }}"></div>
-                <div class="col-12"><label class="form-label small">Anschrift</label><textarea name="sender_address" rows="2" class="form-control form-control-sm" placeholder="Straße Hausnummer&#10;PLZ Ort">{{ cfg.sender_address }}</textarea></div>
+                <div class="col-md-3"><label class="form-label small">Telefon</label><input type="text" name="sender_phone" class="form-control form-control-sm" value="{{ cfg.sender_phone }}"></div>
+                <div class="col-md-3"><label class="form-label small">Geschäftsführer</label><input type="text" name="managing_director" class="form-control form-control-sm" value="{{ cfg.managing_director }}"></div>
+                <div class="col-md-3"><label class="form-label small">Handelsregister</label><input type="text" name="commercial_register" class="form-control form-control-sm" value="{{ cfg.commercial_register }}" placeholder="z. B. HRB 123456 B"></div>
+                <div class="col-md-3"><label class="form-label small">USt-IdNr. / StNr.</label><input type="text" name="tax_id" class="form-control form-control-sm" value="{{ cfg.tax_id }}"></div>
+                <div class="col-md-6"><label class="form-label small">Anschrift</label><textarea name="sender_address" rows="2" class="form-control form-control-sm" placeholder="Straße Hausnummer&#10;PLZ Ort">{{ cfg.sender_address }}</textarea></div>
+                <div class="col-md-6"><label class="form-label small">Rechnungs-Hinweis / Fußtext</label><textarea name="invoice_footer_note" rows="2" class="form-control form-control-sm" placeholder="Zahlungshinweis &amp; Dankestext">{{ cfg.invoice_footer_note }}</textarea></div>
             </div>
         </div>
     </div>

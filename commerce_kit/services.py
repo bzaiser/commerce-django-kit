@@ -13,12 +13,15 @@ from .models import (
     ProductionStage,
     Shipment,
     StockMovement,
+    TrackedUnit,
 )
+from .signals import fulfillment_units_created
 
 DEFAULT_PRODUCTION_STAGES = [
-    ("Warteschlange", "warteschlange", 1, 10, "queue", False),
-    ("In Fertigung", "in-fertigung", 3, 20, "production", False),
-    ("Qualitätsprüfung", "qualitaetspruefung", 5, 30, "qa", False),
+    ("Beim Lieferanten bestellt", "beim-lieferanten-bestellt", 7, 5, "supplier_ordered", False),
+    ("Bestellt", "warteschlange", 1, 10, "queue", False),
+    ("Produziert", "in-fertigung", 3, 20, "production", False),
+    ("NFC Codiert", "nfc-codiert", 5, 25, "nfc_coded", False),
     ("Verpackt / Versandbereit", "verpackt", 4, 40, "packing", True),
     ("Versendet", "versendet", 2, 50, "shipped", False),
     ("Geliefert / Archiv", "geliefert", 6, 60, "delivered", False),
@@ -66,6 +69,16 @@ def seed_default_stages() -> list[ProductionStage]:
                     st.stage_role = role
                     st.save(update_fields=["stage_role"])
             existing_roles = set(ProductionStage.objects.values_list("stage_role", flat=True))
+        if "supplier_ordered" not in existing_roles:
+            ProductionStage.objects.get_or_create(
+                slug="beim-lieferanten-bestellt",
+                defaults={"name": "Beim Lieferanten bestellt", "color_state": 7, "position": 5, "stage_role": "supplier_ordered", "is_done_stage": False},
+            )
+        if "nfc_coded" not in existing_roles:
+            ProductionStage.objects.get_or_create(
+                slug="nfc-codiert",
+                defaults={"name": "NFC Codiert", "color_state": 5, "position": 25, "stage_role": "nfc_coded", "is_done_stage": False},
+            )
         if "shipped" not in existing_roles:
             max_pos = ProductionStage.objects.order_by("-position").values_list("position", flat=True).first() or 40
             ProductionStage.objects.get_or_create(
@@ -144,6 +157,43 @@ def record_stock_movement(
     return mv
 
 
+def product_needs_coding(product: Product) -> bool:
+    if getattr(product, "requires_coding", False):
+        return True
+    try:
+        mp = getattr(product, "mood_profile", None)
+        if mp and getattr(mp, "requires_nfc", False):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def next_stage_for_job(job: ProductionJob, stages: list[ProductionStage]) -> ProductionStage | None:
+    """Return the logical next stage for a job, skipping NFC coding for non-coded products."""
+    try:
+        idx = next(i for i, st in enumerate(stages) if st.id == job.stage_id)
+    except StopIteration:
+        return None
+    needs_coding = product_needs_coding(job.product)
+    current_role = job.stage.stage_role if job.stage_id else ""
+
+    # Supplier goods arriving go directly to packing (or nfc_coded/production if coded)
+    if current_role == "supplier_ordered":
+        target_role = "production" if needs_coding else "packing"
+        for st in stages[idx + 1:]:
+            if st.stage_role == target_role:
+                return st
+
+    for cand in stages[idx + 1:]:
+        if cand.stage_role == "nfc_coded" and not needs_coding:
+            continue
+        if cand.stage_role == "supplier_ordered":
+            continue
+        return cand
+    return None
+
+
 def move_production_job(
     job: ProductionJob,
     target_stage: ProductionStage,
@@ -152,13 +202,28 @@ def move_production_job(
     tracking_number: str = "",
     ordered_ids: list[int] | None = None,
 ) -> ProductionJob:
+    prev_role = job.stage.stage_role if job.stage_id else ""
     job.stage = target_stage
     role = target_stage.stage_role
     is_finished_production = target_stage.is_done_stage or role in ("packing", "shipped", "delivered")
 
+    # Supplier arrival books incoming stock once for supplier products
+    if prev_role == "supplier_ordered" and role != "supplier_ordered" and job.product.sourcing_type == "supplier":
+        sup_ref = f"supplier_in:{job.id}"
+        if not job.stock_booked and not StockMovement.objects.filter(reference=sup_ref).exists():
+            record_stock_movement(
+                product=job.product,
+                movement_type="in",
+                quantity=job.quantity,
+                note=f"Lieferantenware eingetroffen ({job.job_number})",
+                reference=sup_ref,
+                user=user,
+            )
+            job.stock_booked = True
+
     if is_finished_production and not job.completed_at:
         job.completed_at = timezone.now()
-        if not job.stock_booked:
+        if not job.stock_booked and job.product.sourcing_type != "supplier":
             record_stock_movement(
                 product=job.product,
                 movement_type="production_in",
@@ -169,8 +234,23 @@ def move_production_job(
             )
             job.stock_booked = True
 
+    # Sync linked TrackedUnits status
+    unit_status_map = {
+        "supplier_ordered": "planned",
+        "queue": "planned",
+        "production": "in_production",
+        "nfc_coded": "in_production",
+        "qa": "in_production",
+        "packing": "reserved" if job.order_id else "in_stock",
+        "shipped": "shipped",
+        "delivered": "sold",
+    }
+    target_unit_status = unit_status_map.get(role)
+    if target_unit_status:
+        job.tracked_units.update(status=target_unit_status)
+
     if job.order_id and job.order:
-        if role == "production" and job.order.status in ("new", "paid"):
+        if role in ("production", "nfc_coded", "qa") and job.order.status in ("new", "paid"):
             job.order.status = "in_production"
             job.order.save(update_fields=["status"])
         elif (role == "packing" or (target_stage.is_done_stage and role not in ("shipped", "delivered"))) and job.order.status in ("new", "paid", "in_production"):
@@ -178,17 +258,20 @@ def move_production_job(
             job.order.save(update_fields=["status"])
         elif role == "shipped":
             shipment = job.order.shipments.order_by("-created_at").first()
+            newly_shipped = False
             if shipment:
                 if carrier:
                     shipment.carrier = carrier[:80]
                 if tracking_number:
                     shipment.tracking_number = tracking_number[:120]
+                if shipment.status != "shipped":
+                    newly_shipped = True
                 shipment.status = "shipped"
                 if not shipment.shipped_at:
                     shipment.shipped_at = timezone.now()
                 shipment.save(update_fields=["carrier", "tracking_number", "status", "shipped_at"])
             else:
-                Shipment.objects.create(
+                shipment = Shipment.objects.create(
                     order=job.order,
                     carrier=(carrier or "DHL").strip()[:80],
                     tracking_number=(tracking_number or "").strip()[:120],
@@ -196,9 +279,12 @@ def move_production_job(
                     shipped_at=timezone.now(),
                     notes=f"Versendet aus Kanban ({job.job_number})",
                 )
+                newly_shipped = True
             if job.order.status != "completed":
                 job.order.status = "shipped"
                 job.order.save(update_fields=["status"])
+            if newly_shipped:
+                send_shipping_notification(job.order, shipment)
         elif role == "delivered":
             shipment = job.order.shipments.order_by("-created_at").first()
             if shipment and shipment.status != "delivered":
@@ -234,34 +320,88 @@ def move_production_bundle(
     return bundle
 
 
-def create_production_jobs_for_order(order: Order) -> tuple[int, int]:
-    """Create ProductionJobs for an order and group set products + required members into ProductionBundles."""
+def fulfill_order(order: Order, user=None) -> dict:
+    """End-to-end fulfillment: book stock deduction, spawn ProductionJobs, TrackedUnits & ProductionBundles."""
     stages = seed_default_stages()
-    first_stage = stages[0]
+    by_role = {st.stage_role: st for st in stages}
+    first_stage = by_role.get("queue") or stages[0]
+    supplier_stage = by_role.get("supplier_ordered") or first_stage
+    production_stage = by_role.get("production") or first_stage
+    packing_stage = by_role.get("packing") or first_stage
+
     jobs_by_product: dict[int, ProductionJob] = {}
-    created_jobs = 0
+    created_jobs: list[ProductionJob] = []
+    created_units: list[TrackedUnit] = []
+    created_bundles: list[ProductionBundle] = []
+
     order_items = list(order.items.select_related("product").prefetch_related("product__required_bundle_products"))
 
     for item in order_items:
-        if not item.product_id:
+        prod = item.product
+        if not prod:
             continue
-        existing = ProductionJob.objects.filter(order=order, product_id=item.product_id).first()
-        if existing:
-            jobs_by_product[item.product_id] = existing
-            continue
-        job = ProductionJob.objects.create(
-            job_number=next_commerce_number("PROD", ProductionJob, "job_number"),
-            product=item.product,
-            stage=first_stage,
-            order=order,
-            quantity=item.quantity,
-            priority="normal",
-            notes=f"Aus Auftrag {order.order_number}",
-        )
-        jobs_by_product[item.product_id] = job
-        created_jobs += 1
 
-    created_bundles = 0
+        # 1. Book stock deduction once per order + product
+        stock_ref = f"order:{order.order_number}"
+        prev_stock = prod.stock_quantity
+        if not StockMovement.objects.filter(product=prod, reference=stock_ref, movement_type="out").exists():
+            record_stock_movement(
+                product=prod,
+                movement_type="out",
+                quantity=-item.quantity,
+                note=f"Bestellung {order.order_number} ({order.customer_name})",
+                reference=stock_ref,
+                user=user,
+            )
+
+        # 2. Pick intelligent initial Kanban stage
+        existing = ProductionJob.objects.filter(order=order, product_id=prod.id).first()
+        if existing:
+            jobs_by_product[prod.id] = existing
+            job = existing
+        else:
+            needs_coding = product_needs_coding(prod)
+            if prod.sourcing_type == "supplier" and prev_stock < item.quantity:
+                init_stage = supplier_stage
+            elif prod.sourcing_type == "in_house" and (prod.is_made_to_order or prev_stock < item.quantity):
+                init_stage = first_stage
+            elif needs_coding:
+                init_stage = production_stage
+            else:
+                init_stage = packing_stage
+
+            job = ProductionJob.objects.create(
+                job_number=next_commerce_number("PROD", ProductionJob, "job_number"),
+                product=prod,
+                stage=init_stage,
+                order=order,
+                quantity=item.quantity,
+                priority="normal",
+                notes=f"Aus Auftrag {order.order_number}",
+            )
+            jobs_by_product[prod.id] = job
+            created_jobs.append(job)
+
+        # 3. Spawn individual TrackedUnits when unit tracking or coding is active
+        if prod.track_units or product_needs_coding(prod):
+            existing_unit_count = TrackedUnit.objects.filter(production_job=job).count()
+            missing = max(0, item.quantity - existing_unit_count)
+            unit_init_status = "reserved" if job.stage.stage_role == "packing" else (
+                "in_production" if job.stage.stage_role in ("production", "nfc_coded") else "planned"
+            )
+            for _ in range(missing):
+                u = TrackedUnit.objects.create(
+                    product=prod,
+                    serial_code=next_commerce_number("UNIT", TrackedUnit, "serial_code"),
+                    status=unit_init_status,
+                    order_ref=order.order_number,
+                    assigned_email=(order.customer_email or "").strip(),
+                    production_job=job,
+                    notes=f"Auftrag {order.order_number}",
+                )
+                created_units.append(u)
+
+    # 4. Group set products + required companion products into ProductionBundles
     for item in order_items:
         prod = item.product
         if not prod or not prod.is_set_product:
@@ -280,12 +420,63 @@ def create_production_jobs_for_order(order: Order) -> tuple[int, int]:
                 bundle_jobs.append(jobs_by_product[req.id])
         bundle.jobs.add(*bundle_jobs)
         if created:
-            created_bundles += 1
+            created_bundles.append(bundle)
 
     if created_jobs and order.status in ("new", "paid"):
-        order.status = "in_production"
+        if all(j.stage.stage_role == "packing" for j in created_jobs):
+            order.status = "ready_to_ship"
+        else:
+            order.status = "in_production"
         order.save(update_fields=["status"])
-    return created_jobs, created_bundles
+
+    if created_units or created_jobs or created_bundles:
+        fulfillment_units_created.send(
+            sender=Order,
+            order=order,
+            units=created_units,
+            jobs=created_jobs,
+            bundles=created_bundles,
+        )
+
+    return {
+        "created_jobs": len(created_jobs),
+        "created_units": len(created_units),
+        "created_bundles": len(created_bundles),
+    }
+
+
+def create_production_jobs_for_order(order: Order) -> tuple[int, int]:
+    res = fulfill_order(order)
+    return res["created_jobs"], res["created_bundles"]
+
+
+def send_shipping_notification(order: Order, shipment: Shipment) -> bool:
+    recipient = (order.customer_email or "").strip()
+    if not recipient:
+        return False
+    try:
+        from django.conf import settings
+        from django.core.mail import send_mail
+
+        cfg = CommerceSettings.get_solo()
+        subject = f"Deine Bestellung {order.order_number} wurde versendet!"
+        tracking_line = f"Sendungsnummer ({shipment.carrier}): {shipment.tracking_number}" if shipment.tracking_number else f"Versanddienstleister: {shipment.carrier}"
+        body = (
+            f"Hallo {order.customer_name},\n\n"
+            f"gute Nachrichten! Deine Bestellung {order.order_number} ist auf dem Weg zu dir.\n"
+            f"{tracking_line}\n\n"
+            f"Viele Grüße,\n{cfg.sender_name or cfg.shop_title}"
+        )
+        send_mail(
+            subject=subject,
+            message=body,
+            from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@localhost"),
+            recipient_list=[recipient],
+            fail_silently=True,
+        )
+        return True
+    except Exception:
+        return False
 
 
 def book_order_to_finance(order: Order, user=None) -> bool:

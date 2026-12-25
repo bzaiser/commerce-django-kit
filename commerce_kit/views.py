@@ -4,7 +4,7 @@ import json
 from django.apps import apps
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.db.models import F
+from django.db.models import Count, F, Q, Sum
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -40,10 +40,12 @@ from .models import (
 from .services import (
     book_order_to_finance,
     create_production_jobs_for_order,
+    fulfill_order,
     get_domain_customers,
     move_production_bundle,
     move_production_job,
     next_commerce_number,
+    next_stage_for_job,
     parse_decimal,
     record_stock_movement,
     seed_default_stages,
@@ -112,9 +114,12 @@ def products_view(request):
         prod.vat_rate = parse_decimal(request.POST.get("vat_rate"), CommerceSettings.get_solo().default_vat_rate)
         prod.min_stock = max(0, int(request.POST.get("min_stock") or 0))
         prod.storage_location = (request.POST.get("storage_location") or "").strip()[:80]
+        st = (request.POST.get("sourcing_type") or "in_house").strip()
+        prod.sourcing_type = st if st in dict(Product.SOURCING_CHOICES) else "in_house"
         prod.is_made_to_order = bool(request.POST.get("is_made_to_order"))
+        prod.requires_coding = bool(request.POST.get("requires_coding"))
         prod.is_set_product = bool(request.POST.get("is_set_product"))
-        prod.track_units = bool(request.POST.get("track_units"))
+        prod.track_units = bool(request.POST.get("track_units")) or prod.requires_coding
         prod.is_public = bool(request.POST.get("is_public"))
         if not pk:
             prod.stock_quantity = int(request.POST.get("stock_quantity") or 0)
@@ -128,10 +133,47 @@ def products_view(request):
         messages.success(request, f"Produkt „{prod.title}“ gespeichert.")
         return redirect("commerce_kit:products")
 
+    q = (request.GET.get("q") or "").strip()
+    cat_filter = (request.GET.get("category") or "").strip()
+    type_filter = (request.GET.get("type") or "").strip()
+    sort_by = (request.GET.get("sort") or "title").strip()
+    sort_dir = (request.GET.get("dir") or "asc").strip()
+
+    all_products = list(Product.objects.select_related("category").prefetch_related("required_bundle_products").all())
+    qs = Product.objects.select_related("category").prefetch_related("required_bundle_products")
+    if apps.is_installed("apps.moodsticks") or apps.is_installed("moodsticks"):
+        try:
+            qs = qs.select_related("mood_profile").prefetch_related("mood_relations__mood")
+        except Exception:
+            pass
+    if q:
+        qs = qs.filter(Q(title__icontains=q) | Q(sku__icontains=q) | Q(description__icontains=q))
+    if cat_filter.isdigit():
+        qs = qs.filter(category_id=int(cat_filter))
+    if type_filter == "set":
+        qs = qs.filter(is_set_product=True)
+    elif type_filter == "supplier":
+        qs = qs.filter(sourcing_type="supplier")
+    elif type_filter == "normal":
+        qs = qs.filter(sourcing_type="in_house", is_set_product=False)
+
+    sort_map = {"title": "title", "price": "price_gross", "stock": "stock_quantity"}
+    order_field = sort_map.get(sort_by, "title")
+    if sort_dir == "desc":
+        order_field = f"-{order_field}"
+    qs = qs.order_by(order_field, "id")
+
     ctx = _base_ctx("products")
     ctx.update({
-        "products": Product.objects.select_related("category").prefetch_related("required_bundle_products").all(),
+        "products": list(qs),
+        "all_products": all_products,
         "categories": ProductCategory.objects.all(),
+        "sourcing_choices": Product.SOURCING_CHOICES,
+        "q": q,
+        "cat_filter": cat_filter,
+        "type_filter": type_filter,
+        "sort_by": sort_by,
+        "sort_dir": sort_dir,
     })
     return render(request, "commerce_kit/products.html", ctx)
 
@@ -276,11 +318,28 @@ def production_kanban_view(request):
         if st not in visible_stages:
             continue
         next_stage = stages[idx + 1] if idx + 1 < len(stages) else None
-        jobs = list(
+        jobs_qs = (
             ProductionJob.objects.filter(stage=st)
-            .select_related("product", "order")
-            .prefetch_related("order__shipments")
+            .select_related("product", "order", "stage")
+            .prefetch_related("order__shipments", "tracked_units")
         )
+        if apps.is_installed("apps.moodsticks") or apps.is_installed("moodsticks"):
+            try:
+                jobs_qs = jobs_qs.select_related("product__mood_profile")
+            except Exception:
+                pass
+        jobs = list(jobs_qs)
+        for j in jobs:
+            smart_next = next_stage_for_job(j, stages)
+            j.smart_next_stage = smart_next
+            if st.stage_role == "supplier_ordered" and smart_next:
+                j.next_action_label = "Eingetroffen (Lager)"
+            elif smart_next and smart_next.stage_role == "nfc_coded":
+                j.next_action_label = "NFC codieren"
+            elif smart_next:
+                j.next_action_label = smart_next.name
+            else:
+                j.next_action_label = ""
         columns.append({"stage": st, "jobs": jobs, "next_stage": next_stage})
 
     archived_count = ProductionJob.objects.filter(stage__stage_role="delivered").count()
@@ -401,17 +460,133 @@ def orders_view(request):
             order.shipping_cost = Decimal("0.00")
             order.save(update_fields=["shipping_cost"])
         order.recalculate_total()
+        if cfg.enable_production:
+            fulfill_order(order, user=request.user)
         messages.success(request, f"Auftrag {order.order_number} angelegt.")
         return redirect("commerce_kit:orders")
 
+    q = (request.GET.get("q") or "").strip()
+    status_filter = (request.GET.get("status") or "").strip()
+    sort_by = (request.GET.get("sort") or "date").strip()
+    sort_dir = (request.GET.get("dir") or "desc").strip()
+
+    oqs = Order.objects.prefetch_related("items", "shipments")
+    if q:
+        oqs = oqs.filter(
+            Q(order_number__icontains=q)
+            | Q(customer_name__icontains=q)
+            | Q(customer_email__icontains=q)
+        )
+    if status_filter and status_filter in dict(Order.STATUS_CHOICES):
+        oqs = oqs.filter(status=status_filter)
+
+    order_sort_map = {"date": "created_at", "total": "total_gross", "number": "order_number"}
+    ofield = order_sort_map.get(sort_by, "created_at")
+    if sort_dir == "desc":
+        ofield = f"-{ofield}"
+    oqs = oqs.order_by(ofield, "-id")
+
     ctx = _base_ctx("orders")
     ctx.update({
-        "orders": Order.objects.prefetch_related("items", "shipments")[:80],
+        "orders": list(oqs[:120]),
         "products": Product.objects.filter(is_active=True),
         "customers": get_domain_customers(),
         "status_choices": Order.STATUS_CHOICES,
+        "q": q,
+        "status_filter": status_filter,
+        "sort_by": sort_by,
+        "sort_dir": sort_dir,
     })
     return render(request, "commerce_kit/orders.html", ctx)
+
+
+@login_required
+def analytics_view(request):
+    now = timezone.localtime()
+    cur_year = now.year
+    prev_year = cur_year - 1
+
+    valid_orders = Order.objects.exclude(status="cancelled")
+    total_revenue = valid_orders.aggregate(s=Sum("total_gross"))["s"] or Decimal("0.00")
+    total_orders = valid_orders.count()
+
+    month_labels = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
+    rev_cur = [0.0] * 12
+    rev_prev = [0.0] * 12
+    for dt, amt in valid_orders.filter(created_at__year__in=(cur_year, prev_year)).values_list("created_at", "total_gross"):
+        if not dt:
+            continue
+        local_dt = timezone.localtime(dt) if timezone.is_aware(dt) else dt
+        idx = max(0, min(11, local_dt.month - 1))
+        if local_dt.year == cur_year:
+            rev_cur[idx] += float(amt or 0)
+        elif local_dt.year == prev_year:
+            rev_prev[idx] += float(amt or 0)
+    rev_cur = [round(v, 2) for v in rev_cur]
+    rev_prev = [round(v, 2) for v in rev_prev]
+
+    status_labels_map = dict(Order.STATUS_CHOICES)
+    status_counts = list(Order.objects.values("status").annotate(c=Count("id")).order_by("-c"))
+    status_chart_labels = [status_labels_map.get(row["status"], row["status"]) for row in status_counts]
+    status_chart_values = [row["c"] for row in status_counts]
+
+    bestsellers = list(
+        OrderItem.objects.exclude(order__status="cancelled")
+        .values("product_title")
+        .annotate(qty_sum=Sum("quantity"))
+        .order_by("-qty_sum")[:5]
+    )
+    bestseller_labels = [row["product_title"] for row in bestsellers]
+    bestseller_values = [int(row["qty_sum"] or 0) for row in bestsellers]
+
+    has_community = apps.is_installed("community_kit")
+    community_members = 0
+    community_posts_total = 0
+    community_posts_month = 0
+    if has_community:
+        try:
+            from community_kit.models import CommunityPost, CommunityProfile
+            community_members = CommunityProfile.objects.count()
+            community_posts_total = CommunityPost.objects.filter(is_published=True).count()
+            community_posts_month = CommunityPost.objects.filter(
+                is_published=True,
+                created_at__year=cur_year,
+                created_at__month=now.month,
+            ).count()
+        except Exception:
+            has_community = False
+
+    avg_order_value = (total_revenue / total_orders).quantize(Decimal("0.01")) if total_orders else Decimal("0.00")
+    total_units_sold = int(OrderItem.objects.exclude(order__status="cancelled").aggregate(q=Sum("quantity"))["q"] or 0)
+    active_products = Product.objects.filter(is_active=True).count()
+
+    ctx = _base_ctx("analytics")
+    ctx.update({
+        "total_revenue": total_revenue,
+        "total_orders": total_orders,
+        "has_community": has_community,
+        "community_members": community_members,
+        "community_posts_total": community_posts_total,
+        "community_posts_month": community_posts_month,
+        "avg_order_value": avg_order_value,
+        "total_units_sold": total_units_sold,
+        "active_products": active_products,
+        "cur_year": cur_year,
+        "prev_year": prev_year,
+        "chart_data_json": json.dumps({
+            "months": month_labels,
+            "cur_year": cur_year,
+            "prev_year": prev_year,
+            "rev_cur": rev_cur,
+            "rev_prev": rev_prev,
+            "status_labels": status_chart_labels,
+            "status_values": status_chart_values,
+            "bestseller_labels": bestseller_labels,
+            "bestseller_values": bestseller_values,
+            "currency": CommerceSettings.get_solo().currency_symbol or "€",
+        }),
+    })
+    return render(request, "commerce_kit/analytics.html", ctx)
 
 
 @login_required
@@ -506,6 +681,8 @@ def public_shop_view(request):
             unit_price=prod.price_gross,
         )
         order.recalculate_total()
+        if cfg.enable_production or cfg.enable_inventory or cfg.enable_unit_tracking:
+            fulfill_order(order)
         send_order_confirmation(order)
         messages.success(request, f"Vielen Dank! Ihre Bestellung {order.order_number} ist eingegangen.")
         return redirect(redirect_target) if redirect_target else redirect("commerce_kit:shop")
@@ -713,6 +890,8 @@ def checkout_submit_view(request):
             unit_price=it["unit_price"],
         )
     order.recalculate_total()
+    if cfg.enable_production or cfg.enable_inventory or cfg.enable_unit_tracking:
+        fulfill_order(order)
     send_order_confirmation(order)
     cart_clear(request)
     messages.success(request, f"Vielen Dank! Ihre Bestellung {order.order_number} ist eingegangen.")
@@ -800,10 +979,14 @@ def settings_view(request):
         cfg.enable_shipping = bool(request.POST.get("enable_shipping"))
         cfg.enable_shop = bool(request.POST.get("enable_shop"))
         cfg.sender_name = (request.POST.get("sender_name") or "").strip()[:160]
+        cfg.sender_tagline = (request.POST.get("sender_tagline") or "").strip()[:180]
         cfg.sender_address = (request.POST.get("sender_address") or "").strip()
         cfg.sender_email = (request.POST.get("sender_email") or "").strip()
         cfg.sender_phone = (request.POST.get("sender_phone") or "").strip()[:60]
+        cfg.managing_director = (request.POST.get("managing_director") or "").strip()[:120]
+        cfg.commercial_register = (request.POST.get("commercial_register") or "").strip()[:120]
         cfg.tax_id = (request.POST.get("tax_id") or "").strip()[:64]
+        cfg.invoice_footer_note = (request.POST.get("invoice_footer_note") or "").strip()
         cfg.save()
         messages.success(request, "Commerce-Einstellungen gespeichert.")
         raw_next = (request.POST.get("next") or "").strip()

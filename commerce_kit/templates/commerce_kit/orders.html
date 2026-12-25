@@ -25,17 +25,49 @@
         </form>
     </div>
 
+    <form method="get" class="card shadow-sm mb-3">
+        <div class="card-body py-2 row g-2 align-items-center">
+            <div class="col-md-5">
+                <div class="input-group input-group-sm">
+                    <span class="input-group-text"><i class="bi bi-search"></i></span>
+                    <input type="search" name="q" value="{{ q }}" class="form-control" placeholder="Bestell-ID, Kunde oder E-Mail suchen...">
+                </div>
+            </div>
+            <div class="col-md-3">
+                <select name="status" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="">Status: Alle anzeigen</option>
+                    {% for sk, sl in status_choices %}<option value="{{ sk }}" {% if status_filter == sk %}selected{% endif %}>{{ sl }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="col-md-2">
+                <select name="sort" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="date" {% if sort_by == 'date' %}selected{% endif %}>Sort: Datum</option>
+                    <option value="total" {% if sort_by == 'total' %}selected{% endif %}>Sort: Summe</option>
+                    <option value="number" {% if sort_by == 'number' %}selected{% endif %}>Sort: Bestell-ID</option>
+                </select>
+            </div>
+            <div class="col-md-2 d-flex gap-1">
+                <select name="dir" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="desc" {% if sort_dir == 'desc' %}selected{% endif %}>Absteigend</option>
+                    <option value="asc" {% if sort_dir == 'asc' %}selected{% endif %}>Aufsteigend</option>
+                </select>
+                <button type="submit" class="btn btn-sm btn-outline-primary"><i class="bi bi-funnel"></i></button>
+            </div>
+        </div>
+    </form>
+
     <div class="card shadow-sm">
         <div class="table-responsive">
             <table class="table table-sm table-hover align-middle mb-0">
-                <thead><tr><th>Auftrag</th><th>Kunde</th><th>Positionen</th><th class="text-end">Summe</th><th>Status</th><th class="text-end">Aktionen</th></tr></thead>
+                <thead><tr><th>Bestell-ID</th><th>Kunde &amp; Lieferung</th><th>Bestellte Artikel</th><th class="text-end">Summe</th><th>Datum</th><th>Status</th><th class="text-end">Aktionen</th></tr></thead>
                 <tbody>
                     {% for o in orders %}
                     <tr>
-                        <td class="font-monospace fw-semibold">{{ o.order_number }}</td>
+                        <td class="font-monospace fw-semibold text-primary">{{ o.order_number }}</td>
                         <td><div class="fw-semibold">{{ o.customer_name }}</div><div class="small text-muted">{{ o.customer_email }}</div></td>
-                        <td class="small">{% for i in o.items.all %}{{ i.quantity }}× {{ i.product_title }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
-                        <td class="text-end fw-bold">{{ o.total_gross|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                        <td class="small">{% for i in o.items.all %}<div>{{ i.quantity }}× {{ i.product_title }}</div>{% endfor %}</td>
+                        <td class="text-end fw-bold text-nowrap">{{ o.total_gross|floatformat:2 }} {{ cfg.currency_symbol }}</td>
+                        <td class="small text-muted text-nowrap">{{ o.created_at|date:"d.m.Y H:i" }}</td>
                         <td>
                             <form method="post" class="d-inline">
                                 {% csrf_token %}
@@ -47,9 +79,9 @@
                             </form>
                         </td>
                         <td class="text-end text-nowrap">
-                            <a href="{% url 'commerce_kit:order_invoice' o.id %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2 me-1" title="Rechnung drucken"><i class="bi bi-receipt"></i></a>
+                            <a href="{% url 'commerce_kit:order_invoice' o.id %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2 me-1" title="Rechnung drucken"><i class="bi bi-receipt me-1"></i>Rechnung</a>
                             {% if cfg.enable_shipping %}
-                            <a href="{% url 'commerce_kit:order_label' o.id %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2 me-1" title="Versandlabel drucken"><i class="bi bi-upc-scan"></i></a>
+                            <a href="{% url 'commerce_kit:order_label' o.id %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2 me-1" title="DHL Versandlabel drucken"><i class="bi bi-upc-scan me-1"></i>DHL Label</a>
                             {% endif %}
                             {% if cfg.enable_production %}
                             <form method="post" action="{% url 'commerce_kit:order_to_production' o.id %}" class="d-inline me-1">
@@ -62,7 +94,7 @@
                                 {% csrf_token %}
                                 <input type="hidden" name="action" value="shipment">
                                 <input type="hidden" name="pk" value="{{ o.id }}">
-                                <input type="text" name="tracking_number" class="form-control form-control-sm py-0 px-1" style="width:120px;" placeholder="Tracking-Nr.">
+                                <input type="text" name="tracking_number" class="form-control form-control-sm py-0 px-1" style="width:110px;" placeholder="Tracking-Nr.">
                                 <button type="submit" class="btn btn-sm btn-outline-primary rounded-pill py-0 px-2" title="Als versendet markieren"><i class="bi bi-truck"></i></button>
                             </form>
                             {% endif %}
@@ -77,7 +109,7 @@
                         </td>
                     </tr>
                     {% empty %}
-                    <tr><td colspan="6" class="text-center text-muted py-4">Noch keine Aufträge vorhanden.</td></tr>
+                    <tr><td colspan="7" class="text-center text-muted py-4">Keine Aufträge gefunden.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>

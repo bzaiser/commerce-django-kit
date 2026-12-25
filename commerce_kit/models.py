@@ -23,10 +23,14 @@ class CommerceSettings(models.Model):
 
     # Sender / invoice details
     sender_name = models.CharField(max_length=160, blank=True, default="")
+    sender_tagline = models.CharField(max_length=180, blank=True, default="")
     sender_address = models.TextField(blank=True, default="")
     sender_email = models.EmailField(blank=True, default="")
     sender_phone = models.CharField(max_length=60, blank=True, default="")
+    managing_director = models.CharField(max_length=120, blank=True, default="")
+    commercial_register = models.CharField(max_length=120, blank=True, default="")
     tax_id = models.CharField(max_length=64, blank=True, default="")
+    invoice_footer_note = models.TextField(blank=True, default="")
 
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -88,9 +92,20 @@ class Product(models.Model):
     vat_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("19.00"))
     stock_quantity = models.IntegerField(default=0)
     min_stock = models.PositiveIntegerField(default=0)
+    SOURCING_CHOICES = [
+        ("in_house", "Eigenfertigung"),
+        ("supplier", "Lieferant / Zusatzprodukt"),
+    ]
+
     storage_location = models.CharField(max_length=80, blank=True, default="")
     supplier_ref = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    sourcing_type = models.CharField(max_length=20, choices=SOURCING_CHOICES, default="in_house", db_index=True)
     is_made_to_order = models.BooleanField(default=False)
+    requires_coding = models.BooleanField(
+        default=False,
+        verbose_name="Codierung erforderlich (NFC/QR)",
+        help_text="Aktivieren, wenn dieses Produkt im Fertigungs-Workflow codiert (z. B. NFC-Tag) werden muss.",
+    )
     is_set_product = models.BooleanField(
         default=False,
         verbose_name="Set-Produkt",
@@ -195,6 +210,14 @@ class TrackedUnit(models.Model):
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="in_stock", db_index=True)
     batch_code = models.CharField(max_length=64, blank=True, default="", db_index=True)
     order_ref = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    assigned_email = models.EmailField(blank=True, default="", db_index=True)
+    production_job = models.ForeignKey(
+        "ProductionJob",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="tracked_units",
+    )
     custom_data_json = models.JSONField(default=dict, blank=True)
     notes = models.CharField(max_length=240, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
@@ -267,8 +290,10 @@ class OrderItem(models.Model):
 
 class ProductionStage(models.Model):
     ROLE_CHOICES = [
+        ("supplier_ordered", "Beim Lieferanten bestellt"),
         ("queue", "Warteschlange / Bestellt"),
-        ("production", "In Fertigung"),
+        ("production", "In Fertigung / Produziert"),
+        ("nfc_coded", "NFC Codiert / Programmiert"),
         ("qa", "Qualitätsprüfung"),
         ("packing", "Verpackt / Versandbereit"),
         ("shipped", "Versendet"),

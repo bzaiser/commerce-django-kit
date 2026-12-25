@@ -1,0 +1,139 @@
+{% extends "design_studio/layouts/base.html" %}
+{% load static %}
+{% block title %}Auswertungen – {{ cfg.shop_title }}{% endblock %}
+{% block content %}
+{% include "commerce_kit/includes/_commerce_tabs.html" %}
+<div class="ds-tab-panel">
+    <div class="mb-3">
+        <h3 class="fw-bold mb-0"><i class="bi bi-graph-up-arrow me-2 text-primary"></i>Shop Auswertungen</h3>
+        <div class="small text-muted">Überblick über Verkäufe, Bestellstatus und Bestseller.</div>
+    </div>
+
+    <div class="kpi-bento-grid mb-4">
+        {% include "design_studio/components/kpi_card.html" with kpi_id="analytics.revenue" title="Gesamtumsatz" value=total_revenue|floatformat:2|add:" "|add:cfg.currency_symbol icon="bi-currency-euro" size="sm" state=1 %}
+        {% include "design_studio/components/kpi_card.html" with kpi_id="analytics.orders" title="Bestellungen gesamt" value=total_orders icon="bi-bag-check" size="sm" state=4 %}
+        {% if has_community %}
+        {% include "design_studio/components/kpi_card.html" with kpi_id="analytics.members" title="Mitglieder Community" value=community_members icon="bi-people" size="sm" state=2 %}
+        {% include "design_studio/components/kpi_card.html" with kpi_id="analytics.posts" title="Beiträge (gesamt)" value=community_posts_total icon="bi-chat-square-heart" size="sm" state=5 %}
+        {% include "design_studio/components/kpi_card.html" with kpi_id="analytics.posts_month" title="Beiträge (dieser Monat)" value=community_posts_month icon="bi-calendar2-check" size="sm" state=3 %}
+        {% else %}
+        {% include "design_studio/components/kpi_card.html" with kpi_id="analytics.aov" title="Ø Bestellwert" value=avg_order_value|floatformat:2|add:" "|add:cfg.currency_symbol icon="bi-receipt" size="sm" state=2 %}
+        {% include "design_studio/components/kpi_card.html" with kpi_id="analytics.units" title="Verkaufte Stück" value=total_units_sold icon="bi-box-seam" size="sm" state=5 %}
+        {% include "design_studio/components/kpi_card.html" with kpi_id="analytics.products" title="Aktive Produkte" value=active_products icon="bi-tags" size="sm" state=3 %}
+        {% endif %}
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-bold d-flex justify-content-between align-items-center">
+            <span><i class="bi bi-bar-chart-line me-2 text-primary"></i>Monatlicher Umsatz ({{ cur_year }} vs {{ prev_year }})</span>
+        </div>
+        <div class="card-body">
+            <div style="height: 290px; position: relative;">
+                <canvas id="commerceRevChart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <div class="row g-3">
+        <div class="col-12 col-lg-5">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-bold"><i class="bi bi-pie-chart me-2 text-primary"></i>Bestellstatus Verteilung</div>
+                <div class="card-body d-flex align-items-center justify-content-center">
+                    <div style="height: 260px; width: 100%; max-width: 340px; position: relative;">
+                        <canvas id="commerceStatusChart"></canvas>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="col-12 col-lg-7">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-bold"><i class="bi bi-trophy me-2 text-primary"></i>Top 5 Bestseller</div>
+                <div class="card-body">
+                    <div style="height: 260px; position: relative;">
+                        <canvas id="commerceBestsellerChart"></canvas>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{% static 'commerce_kit/js/chart.umd.js' %}"></script>
+<script id="commerceAnalyticsData" type="application/json">{{ chart_data_json|safe }}</script>
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    if (typeof Chart === "undefined") return;
+    var rawEl = document.getElementById("commerceAnalyticsData");
+    if (!rawEl) return;
+    var d = JSON.parse(rawEl.textContent || "{}");
+    var cs = getComputedStyle(document.documentElement);
+    var textColor = cs.getPropertyValue("--bs-body-color").trim() || "#94a3b8";
+    var gridColor = "rgba(148, 163, 184, 0.16)";
+    var primary = cs.getPropertyValue("--app-primary").trim() || "#8b5cf6";
+    var accent = "#ec4899";
+    var palette = ["#ec4899", "#8b5cf6", "#3b82f6", "#10b981", "#f59e0b", "#06b6d4", "#ef4444"];
+
+    var revCtx = document.getElementById("commerceRevChart");
+    if (revCtx) {
+        new Chart(revCtx, {
+            type: "bar",
+            data: {
+                labels: d.months || [],
+                datasets: [
+                    { label: "Umsatz " + d.cur_year, data: d.rev_cur || [], backgroundColor: accent, borderRadius: 6 },
+                    { label: "Umsatz " + d.prev_year, data: d.rev_prev || [], backgroundColor: "#3b82f6", borderRadius: 6 }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { labels: { color: textColor } } },
+                scales: {
+                    x: { ticks: { color: textColor }, grid: { display: false } },
+                    y: { beginAtZero: true, ticks: { color: textColor, callback: function (v) { return v + " " + (d.currency || "€"); } }, grid: { color: gridColor } }
+                }
+            }
+        });
+    }
+
+    var stCtx = document.getElementById("commerceStatusChart");
+    if (stCtx) {
+        new Chart(stCtx, {
+            type: "doughnut",
+            data: {
+                labels: d.status_labels || [],
+                datasets: [{ data: d.status_values || [], backgroundColor: palette, borderWidth: 0 }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                cutout: "58%",
+                plugins: { legend: { position: "bottom", labels: { color: textColor, boxWidth: 14 } } }
+            }
+        });
+    }
+
+    var bsCtx = document.getElementById("commerceBestsellerChart");
+    if (bsCtx) {
+        new Chart(bsCtx, {
+            type: "bar",
+            data: {
+                labels: d.bestseller_labels || [],
+                datasets: [{ label: "Verkaufte Stück", data: d.bestseller_values || [], backgroundColor: primary, borderRadius: 6 }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: {
+                    x: { ticks: { color: textColor }, grid: { display: false } },
+                    y: { beginAtZero: true, ticks: { stepSize: 1, color: textColor }, grid: { color: gridColor } }
+                }
+            }
+        });
+    }
+});
+</script>
+{% endblock %}

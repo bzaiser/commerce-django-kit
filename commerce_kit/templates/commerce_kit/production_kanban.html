@@ -148,7 +148,9 @@
             <div class="card shadow-sm h-100">
                 <div class="card-header fw-bold d-flex justify-content-between align-items-center" style="border-top: 3px solid var(--theme-state-{{ col.stage.color_state }}, var(--app-primary));">
                     <span>
-                        {% if col.stage.stage_role == 'shipped' %}<i class="bi bi-truck me-1"></i>
+                        {% if col.stage.stage_role == 'supplier_ordered' %}<i class="bi bi-box-arrow-in-down me-1"></i>
+                        {% elif col.stage.stage_role == 'nfc_coded' %}<i class="bi bi-lightning-charge me-1"></i>
+                        {% elif col.stage.stage_role == 'shipped' %}<i class="bi bi-truck me-1"></i>
                         {% elif col.stage.stage_role == 'packing' %}<i class="bi bi-box-seam me-1"></i>
                         {% elif col.stage.stage_role == 'delivered' %}<i class="bi bi-check2-all me-1"></i>
                         {% endif %}
@@ -162,6 +164,9 @@
                      style="min-height: 260px;">
                     {% for job in col.jobs %}
                     {% with latest_ship=job.order.shipments.first %}
+                    {% url 'moodsticks:aura_studio_product' job.product.id as job_studio_url %}
+                    {% url 'moodsticks:product_detail' job.product.id as job_preview_url %}
+                    {% url 'moodsticks:nfc_station' as nfc_station_url %}
                     <div class="card border shadow-sm p-2 small commerce-kanban-card"
                          data-job-id="{{ job.id }}"
                          data-job-number="{{ job.job_number }}"
@@ -172,7 +177,27 @@
                             <span class="font-monospace fw-semibold text-primary">{{ job.job_number }}</span>
                             <span class="badge {% if job.priority == 'urgent' %}text-bg-danger{% elif job.priority == 'high' %}text-bg-warning{% else %}bg-body-secondary text-body border{% endif %}">{{ job.quantity }}×</span>
                         </div>
-                        <div class="fw-semibold">{{ job.product.title }}</div>
+                        <div class="fw-semibold d-flex align-items-center gap-1">
+                            {% if job.product.mood_profile and job.product.mood_profile.color_hex %}
+                            <span class="rounded-circle d-inline-block flex-shrink-0" style="width:9px;height:9px;background:{{ job.product.mood_profile.color_hex }};"></span>
+                            {% endif %}
+                            <span>{{ job.product.title }}</span>
+                        </div>
+                        <div class="d-flex flex-wrap gap-1 mt-1">
+                            {% if job.product.sourcing_type == 'supplier' %}<span class="badge text-bg-secondary">Lieferant</span>{% endif %}
+                            {% if job.product.is_set_product %}<span class="badge text-bg-primary">Set</span>{% endif %}
+                            {% if job.product.mood_profile and job.product.mood_profile.is_diy %}<span class="badge text-bg-warning">DIY</span>{% endif %}
+                            {% if job.tracked_units.all %}<span class="badge bg-body-secondary text-body border">{{ job.tracked_units.count }} Unit(s)</span>{% endif %}
+                        </div>
+                        <div class="d-flex flex-wrap gap-1 mt-1">
+                            {% if job_studio_url %}<a href="{{ job_studio_url }}" class="btn btn-outline-secondary btn-sm py-0 px-1" title="Aura Studio"><i class="bi bi-palette2"></i></a>{% endif %}
+                            {% if job_preview_url %}<a href="{{ job_preview_url }}" target="_blank" class="btn btn-outline-secondary btn-sm py-0 px-1" title="Produktvorschau"><i class="bi bi-display"></i></a>{% endif %}
+                            {% if nfc_station_url and job.product.requires_coding %}<a href="{{ nfc_station_url }}?q={{ job.order.order_number|default:job.product.title|urlencode }}" class="btn btn-outline-primary btn-sm py-0 px-1" title="NFC-Codierstation"><i class="bi bi-lightning-charge"></i></a>{% endif %}
+                            {% if job.order %}
+                            <a href="{% url 'commerce_kit:order_invoice' job.order.id %}" target="_blank" class="btn btn-outline-secondary btn-sm py-0 px-1" title="Rechnung drucken"><i class="bi bi-receipt"></i></a>
+                            <a href="{% url 'commerce_kit:order_label' job.order.id %}" target="_blank" class="btn btn-outline-secondary btn-sm py-0 px-1" title="Versandlabel drucken"><i class="bi bi-upc-scan"></i></a>
+                            {% endif %}
+                        </div>
                         {% if job.order %}
                         <div class="text-muted mt-1">
                             <i class="bi bi-bag me-1"></i>{{ job.order.order_number }} · {{ job.order.customer_name }}
@@ -182,32 +207,28 @@
                             <i class="bi bi-truck me-1"></i>{{ latest_ship.carrier }}{% if latest_ship.tracking_number %}: <span class="font-monospace">{{ latest_ship.tracking_number }}</span>{% endif %}
                         </div>
                         {% endif %}
-                        <div class="d-flex gap-1 mt-1">
-                            <a href="{% url 'commerce_kit:order_invoice' job.order.id %}" target="_blank" class="btn btn-outline-secondary btn-sm py-0 px-2" title="Rechnung drucken"><i class="bi bi-receipt"></i></a>
-                            <a href="{% url 'commerce_kit:order_label' job.order.id %}" target="_blank" class="btn btn-outline-secondary btn-sm py-0 px-2" title="Versandlabel drucken"><i class="bi bi-upc-scan"></i></a>
-                        </div>
                         {% endif %}
                         {% if job.due_date %}<div class="text-muted mt-1"><i class="bi bi-calendar-event me-1"></i>{{ job.due_date|date:"d.m.Y" }}</div>{% endif %}
                         {% if job.stock_booked %}<div class="text-success mt-1"><i class="bi bi-check-circle me-1"></i>Im Lager verbucht</div>{% endif %}
 
-                        {% if col.next_stage %}
+                        {% if job.smart_next_stage %}
                         <div class="mt-2 pt-2 border-top">
-                            {% if col.next_stage.stage_role == 'shipped' and job.order %}
+                            {% if job.smart_next_stage.stage_role == 'shipped' and job.order %}
                             <button type="button"
                                     class="btn btn-sm btn-outline-primary w-100 py-0 rounded-pill commerce-ship-trigger"
                                     data-job-id="{{ job.id }}"
                                     data-job-number="{{ job.job_number }}"
-                                    data-stage-id="{{ col.next_stage.id }}">
-                                <i class="bi bi-truck me-1"></i>{{ col.next_stage.name }} &rarr;
+                                    data-stage-id="{{ job.smart_next_stage.id }}">
+                                <i class="bi bi-truck me-1"></i>{{ job.next_action_label }} &rarr;
                             </button>
                             {% else %}
                             <form method="post" class="m-0">
                                 {% csrf_token %}
                                 <input type="hidden" name="action" value="advance_job">
                                 <input type="hidden" name="job_id" value="{{ job.id }}">
-                                <input type="hidden" name="target_stage_id" value="{{ col.next_stage.id }}">
-                                <button type="submit" class="btn btn-sm btn-outline-secondary w-100 py-0 rounded-pill">
-                                    {{ col.next_stage.name }} &rarr;
+                                <input type="hidden" name="target_stage_id" value="{{ job.smart_next_stage.id }}">
+                                <button type="submit" class="btn btn-sm {% if col.stage.stage_role == 'supplier_ordered' %}btn-outline-success{% elif job.smart_next_stage.stage_role == 'nfc_coded' %}btn-outline-primary{% else %}btn-outline-secondary{% endif %} w-100 py-0 rounded-pill">
+                                    {{ job.next_action_label }} &rarr;
                                 </button>
                             </form>
                             {% endif %}
