@@ -37,6 +37,50 @@ def cart_add(request, product_id: int, qty: int = 1) -> dict:
     return get_cart_summary(request)
 
 
+def cart_add_bundle(request, product_id: int, qty: int = 1) -> dict:
+    """Add a set product together with all active, public required bundle products."""
+    prod = (
+        Product.objects.prefetch_related("required_bundle_products")
+        .filter(pk=int(product_id), is_public=True, is_active=True)
+        .first()
+    )
+    if not prod:
+        return get_cart_summary(request)
+    inc = max(1, int(qty))
+    cart = _raw_cart(request)
+    main_key = str(prod.id)
+    cart[main_key] = min(99, cart.get(main_key, 0) + inc)
+    for member in prod.required_bundle_products.filter(is_public=True, is_active=True):
+        mkey = str(member.id)
+        if mkey != main_key:
+            cart[mkey] = min(99, cart.get(mkey, 0) + inc)
+    _save_cart(request, cart)
+    return get_cart_summary(request)
+
+
+def validate_cart_bundles(cart: dict[str, int], products_by_id: dict[int, Product] | None = None) -> list[str]:
+    """Return error messages for any incomplete set-product bundle in the cart."""
+    if not cart:
+        return []
+    if products_by_id is None:
+        pids = [int(k) for k in cart.keys()]
+        products_by_id = {
+            p.id: p
+            for p in Product.objects.filter(id__in=pids, is_public=True, is_active=True).prefetch_related("required_bundle_products")
+        }
+    errors: list[str] = []
+    for pid_str in cart.keys():
+        prod = products_by_id.get(int(pid_str))
+        if not prod or not prod.is_set_product:
+            continue
+        for req in prod.required_bundle_products.all():
+            if not req.is_active or not req.is_public:
+                continue
+            if str(req.id) not in cart:
+                errors.append(f"„{prod.title}“ ist nur als Set erhältlich und benötigt „{req.title}“ im Warenkorb.")
+    return errors
+
+
 def cart_set_qty(request, product_id: int, qty: int) -> dict:
     cart = _raw_cart(request)
     key = str(int(product_id))
@@ -87,7 +131,9 @@ def get_cart_summary(request) -> dict:
     pids = [int(k) for k in cart.keys()]
     products_by_id = {
         p.id: p
-        for p in Product.objects.filter(id__in=pids, is_public=True, is_active=True).select_related("category")
+        for p in Product.objects.filter(id__in=pids, is_public=True, is_active=True)
+        .select_related("category")
+        .prefetch_related("required_bundle_products")
     }
 
     items = []
@@ -115,7 +161,11 @@ def get_cart_summary(request) -> dict:
             "unit_price": prod.price_gross,
             "line_total": line_total,
             "color_hex": color_hex,
+            "is_set_product": bool(prod.is_set_product),
+            "required_ids": [r.id for r in prod.required_bundle_products.all()] if prod.is_set_product else [],
         })
+
+    bundle_errors = validate_cart_bundles(cart, products_by_id=products_by_id)
 
     if not items or not cfg.enable_shipping:
         shipping_cost = Decimal("0.00")
@@ -155,6 +205,7 @@ def get_cart_summary(request) -> dict:
         "discount_code": discount_code,
         "discount_amount": discount_amount,
         "discount_error": discount_error,
+        "bundle_errors": bundle_errors,
         "total_gross": total_gross,
         "currency": cfg.currency_symbol or "€",
         "enable_shipping": cfg.enable_shipping,
@@ -170,6 +221,7 @@ def serialize_cart_summary(summary: dict) -> dict:
         "discount_code": summary["discount_code"],
         "discount_amount": f"{summary['discount_amount']:.2f}",
         "discount_error": summary["discount_error"],
+        "bundle_errors": summary.get("bundle_errors", []),
         "total_gross": f"{summary['total_gross']:.2f}",
         "currency": summary["currency"],
         "enable_shipping": summary["enable_shipping"],
@@ -182,6 +234,7 @@ def serialize_cart_summary(summary: dict) -> dict:
                 "unit_price": f"{it['unit_price']:.2f}",
                 "line_total": f"{it['line_total']:.2f}",
                 "color_hex": it["color_hex"],
+                "is_set_product": it.get("is_set_product", False),
             }
             for it in summary["items"]
         ],

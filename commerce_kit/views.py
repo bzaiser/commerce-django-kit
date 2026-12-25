@@ -11,8 +11,10 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
 
+from django.urls import reverse
 from .cart import (
     cart_add,
+    cart_add_bundle,
     cart_apply_coupon,
     cart_clear,
     cart_remove,
@@ -28,6 +30,7 @@ from .models import (
     OrderItem,
     Product,
     ProductCategory,
+    ProductionBundle,
     ProductionJob,
     ProductionStage,
     Shipment,
@@ -36,7 +39,9 @@ from .models import (
 )
 from .services import (
     book_order_to_finance,
+    create_production_jobs_for_order,
     get_domain_customers,
+    move_production_bundle,
     move_production_job,
     next_commerce_number,
     parse_decimal,
@@ -108,17 +113,24 @@ def products_view(request):
         prod.min_stock = max(0, int(request.POST.get("min_stock") or 0))
         prod.storage_location = (request.POST.get("storage_location") or "").strip()[:80]
         prod.is_made_to_order = bool(request.POST.get("is_made_to_order"))
+        prod.is_set_product = bool(request.POST.get("is_set_product"))
         prod.track_units = bool(request.POST.get("track_units"))
         prod.is_public = bool(request.POST.get("is_public"))
         if not pk:
             prod.stock_quantity = int(request.POST.get("stock_quantity") or 0)
         prod.save()
+        if prod.is_set_product:
+            raw_ids = [int(x) for x in request.POST.getlist("required_bundle_products") if str(x).isdigit()]
+            raw_ids = [x for x in raw_ids if x != prod.id]
+            prod.required_bundle_products.set(Product.objects.filter(id__in=raw_ids))
+        else:
+            prod.required_bundle_products.clear()
         messages.success(request, f"Produkt „{prod.title}“ gespeichert.")
         return redirect("commerce_kit:products")
 
     ctx = _base_ctx("products")
     ctx.update({
-        "products": Product.objects.select_related("category").all(),
+        "products": Product.objects.select_related("category").prefetch_related("required_bundle_products").all(),
         "categories": ProductCategory.objects.all(),
     })
     return render(request, "commerce_kit/products.html", ctx)
@@ -272,10 +284,15 @@ def production_kanban_view(request):
         columns.append({"stage": st, "jobs": jobs, "next_stage": next_stage})
 
     archived_count = ProductionJob.objects.filter(stage__stage_role="delivered").count()
+    bundles = list(
+        ProductionBundle.objects.select_related("order", "set_product")
+        .prefetch_related("jobs__product", "jobs__stage")
+    )
 
     ctx = _base_ctx("production")
     ctx.update({
         "columns": columns,
+        "bundles": bundles,
         "all_stages": stages,
         "show_archive": show_archive,
         "archived_count": archived_count,
@@ -285,6 +302,22 @@ def production_kanban_view(request):
         "priority_choices": ProductionJob.PRIORITY_CHOICES,
     })
     return render(request, "commerce_kit/production_kanban.html", ctx)
+
+
+@login_required
+@require_POST
+def production_bundle_move_view(request, bundle_id):
+    bundle = get_object_or_404(ProductionBundle.objects.prefetch_related("jobs"), pk=bundle_id)
+    stage = get_object_or_404(ProductionStage, pk=request.POST.get("target_stage_id"))
+    move_production_bundle(
+        bundle,
+        stage,
+        user=request.user,
+        carrier=(request.POST.get("carrier") or "").strip(),
+        tracking_number=(request.POST.get("tracking_number") or "").strip(),
+    )
+    messages.success(request, f"Bundle „{bundle.label}“ → {stage.name}.")
+    return redirect("commerce_kit:production")
 
 
 @login_required
@@ -396,29 +429,12 @@ def order_to_finance_view(request, pk):
 @require_POST
 def order_to_production_view(request, pk):
     order = get_object_or_404(Order.objects.prefetch_related("items__product"), pk=pk)
-    stages = seed_default_stages()
-    first_stage = stages[0]
-    created = 0
-    for item in order.items.all():
-        if not item.product_id:
-            continue
-        if ProductionJob.objects.filter(order=order, product_id=item.product_id).exists():
-            continue
-        ProductionJob.objects.create(
-            job_number=next_commerce_number("PROD", ProductionJob, "job_number"),
-            product=item.product,
-            stage=first_stage,
-            order=order,
-            quantity=item.quantity,
-            priority="normal",
-            notes=f"Aus Auftrag {order.order_number}",
-        )
-        created += 1
-    if created:
-        if order.status in ("new", "paid"):
-            order.status = "in_production"
-            order.save(update_fields=["status"])
-        messages.success(request, f"{created} Fertigungsauftrag/-aufträge für {order.order_number} im Kanban angelegt.")
+    created_jobs, created_bundles = create_production_jobs_for_order(order)
+    if created_jobs or created_bundles:
+        msg = f"{created_jobs} Fertigungsauftrag/-aufträge für {order.order_number} im Kanban angelegt."
+        if created_bundles:
+            msg += f" ({created_bundles} Set-Bundle(s) verknüpft.)"
+        messages.success(request, msg)
     else:
         messages.info(request, f"Für {order.order_number} existieren bereits Fertigungsaufträge.")
     return redirect("commerce_kit:production")
@@ -511,12 +527,72 @@ def cart_summary_view(request):
 
 @require_POST
 def cart_add_view(request, product_id):
-    get_object_or_404(Product, pk=product_id, is_public=True, is_active=True)
+    product = get_object_or_404(
+        Product.objects.prefetch_related("required_bundle_products"),
+        pk=product_id,
+        is_public=True,
+        is_active=True,
+    )
+    if product.is_set_product:
+        cfg = CommerceSettings.get_solo()
+        members = list(product.required_bundle_products.filter(is_public=True, is_active=True))
+        if members:
+            bundle_items = []
+            members_total = Decimal("0.00")
+            for p in members:
+                members_total += p.price_gross
+                c_hex = ""
+                try:
+                    if hasattr(p, "mood_profile") and p.mood_profile:
+                        c_hex = p.mood_profile.color_hex or ""
+                except Exception:
+                    c_hex = ""
+                bundle_items.append({
+                    "id": p.id,
+                    "title": p.title,
+                    "price": f"{p.price_gross:.2f}",
+                    "color_hex": c_hex,
+                })
+            main_color = ""
+            try:
+                if hasattr(product, "mood_profile") and product.mood_profile:
+                    main_color = product.mood_profile.color_hex or ""
+            except Exception:
+                main_color = ""
+            bundle_total = (product.price_gross + members_total).quantize(Decimal("0.01"))
+            return JsonResponse({
+                "ok": True,
+                "is_bundle": True,
+                "set_product_id": product.id,
+                "set_product_title": product.title,
+                "set_product_price": f"{product.price_gross:.2f}",
+                "set_product_color": main_color,
+                "bundle_items": bundle_items,
+                "bundle_total": f"{bundle_total:.2f}",
+                "currency": cfg.currency_symbol or "€",
+                "add_bundle_url": reverse("commerce_kit:cart_add_bundle", args=[product.id]),
+            })
     try:
         qty = max(1, min(99, int(request.POST.get("quantity") or 1)))
     except (TypeError, ValueError):
         qty = 1
     summary = cart_add(request, product_id, qty=qty)
+    if _wants_json(request):
+        return JsonResponse({"ok": True, "cart": serialize_cart_summary(summary)})
+    raw_next = (request.POST.get("next") or "").strip()
+    if raw_next and url_has_allowed_host_and_scheme(raw_next, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return redirect(raw_next)
+    return redirect("commerce_kit:shop")
+
+
+@require_POST
+def cart_add_bundle_view(request, product_id):
+    get_object_or_404(Product, pk=product_id, is_public=True, is_active=True)
+    try:
+        qty = max(1, min(99, int(request.POST.get("quantity") or 1)))
+    except (TypeError, ValueError):
+        qty = 1
+    summary = cart_add_bundle(request, product_id, qty=qty)
     if _wants_json(request):
         return JsonResponse({"ok": True, "cart": serialize_cart_summary(summary)})
     raw_next = (request.POST.get("next") or "").strip()
@@ -593,6 +669,10 @@ def checkout_submit_view(request):
     summary = get_cart_summary(request)
     if not summary["items"]:
         messages.error(request, "Ihr Warenkorb ist leer.")
+        return redirect(next_ok or "commerce_kit:shop")
+    if summary.get("bundle_errors"):
+        for err in summary["bundle_errors"]:
+            messages.error(request, err)
         return redirect(next_ok or "commerce_kit:shop")
 
     cname = (request.POST.get("customer_name") or "").strip()[:160]

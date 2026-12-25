@@ -103,6 +103,45 @@
         </form>
     </div>
 
+    {% if bundles %}
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-bold d-flex justify-content-between align-items-center">
+            <span><i class="bi bi-gift me-1 text-primary"></i>Aktive Fertigungs-Bundles (Sets)</span>
+            <span class="badge bg-body-secondary text-body border">{{ bundles|length }}</span>
+        </div>
+        <div class="card-body p-2">
+            <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-2">
+                {% for b in bundles %}
+                <div class="col">
+                    <div class="border rounded-3 p-2 bg-body-tertiary h-100 d-flex flex-column gap-2 small">
+                        <div class="d-flex justify-content-between align-items-start gap-2">
+                            <div class="fw-semibold">{{ b.label }}</div>
+                            {% if b.current_stage %}
+                            <span class="badge bg-body-secondary text-body border flex-shrink-0">{{ b.current_stage.name }}</span>
+                            {% endif %}
+                        </div>
+                        <div class="d-flex flex-wrap gap-1">
+                            {% for j in b.jobs.all %}
+                            <span class="badge bg-body border text-body fw-normal">{{ j.product.title }}: {{ j.stage.name }}</span>
+                            {% endfor %}
+                        </div>
+                        <form method="post" action="{% url 'commerce_kit:production_bundle_move' b.id %}" class="mt-auto d-flex gap-1 align-items-center">
+                            {% csrf_token %}
+                            <select name="target_stage_id" class="form-select form-select-sm py-0">
+                                {% for st in all_stages %}
+                                <option value="{{ st.id }}" {% if b.current_stage and b.current_stage.id == st.id %}selected{% endif %}>{{ st.name }}</option>
+                                {% endfor %}
+                            </select>
+                            <button type="submit" class="btn btn-sm btn-outline-primary rounded-pill py-0 px-2 text-nowrap">Alle bewegen</button>
+                        </form>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
     <div class="d-flex gap-3 overflow-x-auto pb-2">
         {% for col in columns %}
         <div class="flex-shrink-0" style="width: 280px;">

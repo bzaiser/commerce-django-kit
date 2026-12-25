@@ -8,6 +8,7 @@ from .models import (
     CommerceSettings,
     Order,
     Product,
+    ProductionBundle,
     ProductionJob,
     ProductionStage,
     Shipment,
@@ -212,6 +213,79 @@ def move_production_job(
         for idx, jid in enumerate(ordered_ids, start=1):
             ProductionJob.objects.filter(pk=jid, stage=target_stage).update(position=idx * 10)
     return job
+
+
+def move_production_bundle(
+    bundle: ProductionBundle,
+    target_stage: ProductionStage,
+    user=None,
+    carrier: str = "",
+    tracking_number: str = "",
+) -> ProductionBundle:
+    """Move all jobs belonging to a ProductionBundle to the target stage."""
+    for job in bundle.jobs.select_related("product", "order", "stage").all():
+        move_production_job(
+            job,
+            target_stage,
+            user=user,
+            carrier=carrier,
+            tracking_number=tracking_number,
+        )
+    return bundle
+
+
+def create_production_jobs_for_order(order: Order) -> tuple[int, int]:
+    """Create ProductionJobs for an order and group set products + required members into ProductionBundles."""
+    stages = seed_default_stages()
+    first_stage = stages[0]
+    jobs_by_product: dict[int, ProductionJob] = {}
+    created_jobs = 0
+    order_items = list(order.items.select_related("product").prefetch_related("product__required_bundle_products"))
+
+    for item in order_items:
+        if not item.product_id:
+            continue
+        existing = ProductionJob.objects.filter(order=order, product_id=item.product_id).first()
+        if existing:
+            jobs_by_product[item.product_id] = existing
+            continue
+        job = ProductionJob.objects.create(
+            job_number=next_commerce_number("PROD", ProductionJob, "job_number"),
+            product=item.product,
+            stage=first_stage,
+            order=order,
+            quantity=item.quantity,
+            priority="normal",
+            notes=f"Aus Auftrag {order.order_number}",
+        )
+        jobs_by_product[item.product_id] = job
+        created_jobs += 1
+
+    created_bundles = 0
+    for item in order_items:
+        prod = item.product
+        if not prod or not prod.is_set_product:
+            continue
+        main_job = jobs_by_product.get(prod.id)
+        if not main_job:
+            continue
+        bundle, created = ProductionBundle.objects.get_or_create(
+            order=order,
+            set_product=prod,
+            defaults={"label": f"{prod.title} – Set ({order.order_number})"},
+        )
+        bundle_jobs = [main_job]
+        for req in prod.required_bundle_products.all():
+            if req.id in jobs_by_product:
+                bundle_jobs.append(jobs_by_product[req.id])
+        bundle.jobs.add(*bundle_jobs)
+        if created:
+            created_bundles += 1
+
+    if created_jobs and order.status in ("new", "paid"):
+        order.status = "in_production"
+        order.save(update_fields=["status"])
+    return created_jobs, created_bundles
 
 
 def book_order_to_finance(order: Order, user=None) -> bool:

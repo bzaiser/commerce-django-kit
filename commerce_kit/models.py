@@ -91,6 +91,19 @@ class Product(models.Model):
     storage_location = models.CharField(max_length=80, blank=True, default="")
     supplier_ref = models.CharField(max_length=64, blank=True, default="", db_index=True)
     is_made_to_order = models.BooleanField(default=False)
+    is_set_product = models.BooleanField(
+        default=False,
+        verbose_name="Set-Produkt",
+        help_text="Wenn aktiv, ist dieses Produkt nur gemeinsam mit den Pflicht-Begleitprodukten bestellbar.",
+    )
+    required_bundle_products = models.ManyToManyField(
+        "self",
+        blank=True,
+        symmetrical=False,
+        related_name="bundle_of",
+        verbose_name="Pflicht-Begleitprodukte",
+        help_text="Diese Produkte werden beim Hinzufügen zum Warenkorb automatisch mitbestellt.",
+    )
     track_units = models.BooleanField(default=False)
     is_public = models.BooleanField(default=True, db_index=True)
     is_active = models.BooleanField(default=True, db_index=True)
@@ -315,6 +328,41 @@ class ProductionJob(models.Model):
 
     def __str__(self):
         return f"{self.job_number}: {self.quantity}× {self.product.title}"
+
+
+class ProductionBundle(models.Model):
+    """Fasst alle Fertigungsaufträge (ProductionJobs) einer Set-Bestellung zusammen."""
+
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="production_bundles")
+    set_product = models.ForeignKey(
+        Product,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="production_bundles",
+    )
+    label = models.CharField(max_length=200)
+    jobs = models.ManyToManyField(ProductionJob, blank=True, related_name="bundles")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    @property
+    def current_stage(self) -> ProductionStage | None:
+        """Status des am weitesten zurückliegenden Jobs (schwächstes Glied)."""
+        stages = [j.stage for j in self.jobs.select_related("stage").all() if j.stage_id]
+        if not stages:
+            return None
+        return min(stages, key=lambda s: (s.position, s.id))
+
+    @property
+    def is_uniform(self) -> bool:
+        stage_ids = set(self.jobs.values_list("stage_id", flat=True))
+        return len(stage_ids) <= 1
+
+    def __str__(self):
+        return self.label
 
 
 class Shipment(models.Model):

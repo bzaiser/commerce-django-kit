@@ -7,6 +7,7 @@ from .models import (
     OrderItem,
     Product,
     ProductCategory,
+    ProductionBundle,
     ProductionJob,
     ProductionStage,
     Shipment,
@@ -24,4 +25,5 @@ admin.site.register(Order)
 admin.site.register(OrderItem)
 admin.site.register(ProductionStage)
 admin.site.register(ProductionJob)
+admin.site.register(ProductionBundle)
 admin.site.register(Shipment)
