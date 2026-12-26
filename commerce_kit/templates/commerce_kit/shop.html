@@ -10,8 +10,9 @@
 
 <div class="row g-3">
     {% for p in products %}
+    {% url 'moodsticks:product_detail' p.id as product_detail_url %}
     <div class="col-12 col-md-6 col-lg-4">
-        <div class="card shadow-sm h-100 rounded-4 overflow-hidden">
+        <div class="card shadow-sm h-100 rounded-4 overflow-hidden"{% if product_detail_url %} data-card-href="{{ product_detail_url }}" tabindex="0"{% endif %}>
             {% if p.resolved_image_url %}
             <img src="{{ p.resolved_image_url }}" alt="{{ p.title }}" class="card-img-top object-fit-cover" style="height: 200px;">
             {% endif %}
