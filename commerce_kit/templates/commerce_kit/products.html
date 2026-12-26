@@ -2,9 +2,17 @@
 {% block title %}Produkte{% endblock %}
 {% block content %}
 {% include "commerce_kit/includes/_commerce_tabs.html" %}
+{% url 'moodsticks:product_create' as custom_product_create_url %}
 <div class="ds-tab-panel">
     <div class="card shadow-sm mb-3">
-        <div class="card-header fw-bold"><i class="bi bi-plus-circle me-1 text-primary"></i>Neues Produkt anlegen</div>
+        <div class="card-header fw-bold d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <span><i class="bi bi-plus-circle me-1 text-primary"></i>Neues Produkt anlegen</span>
+            {% if custom_product_create_url %}
+            <a href="{{ custom_product_create_url }}" class="btn btn-sm btn-primary rounded-pill px-3">
+                <i class="bi bi-sliders me-1"></i>Vollständige Produktmaske (inkl. Medien &amp; Vorschau)
+            </a>
+            {% endif %}
+        </div>
         <form method="post" class="card-body row g-2 align-items-end">
             {% csrf_token %}
             <div class="col-md-3"><label class="form-label small">Produktname</label><input type="text" name="title" class="form-control form-control-sm" required></div>
@@ -93,6 +101,7 @@
                     {% for p in products %}
                     {% url 'moodsticks:aura_studio_product' p.id as studio_url %}
                     {% url 'moodsticks:product_detail' p.id as preview_url %}
+                    {% url 'moodsticks:product_edit' p.id as custom_edit_url %}
                     <tr>
                         <td>
                             <div class="d-flex align-items-center gap-2">
@@ -142,6 +151,9 @@
                             {% if preview_url %}
                             <a href="{{ preview_url }}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2 me-1" title="Vorschau"><i class="bi bi-eye me-1"></i>Vorschau</a>
                             {% endif %}
+                            {% if custom_edit_url %}
+                            <a href="{{ custom_edit_url }}" class="btn btn-sm btn-outline-primary rounded-pill py-0 px-2 me-1" title="Vollständig bearbeiten (Bilder, Galerie, Audio, Stimmungen)"><i class="bi bi-pencil me-1"></i>Bearbeiten</a>
+                            {% else %}
                             <button type="button"
                                     class="btn btn-sm btn-outline-secondary rounded-pill py-0 px-2 me-1 commerce-edit-prod-btn"
                                     data-bs-toggle="modal"
@@ -162,6 +174,7 @@
                                     data-bundle-ids="{% for bp in p.required_bundle_products.all %}{{ bp.id }}{% if not forloop.last %},{% endif %}{% endfor %}">
                                 <i class="bi bi-pencil me-1"></i>Bearbeiten
                             </button>
+                            {% endif %}
                             <form method="post" class="d-inline" onsubmit="return confirm('Produkt löschen?');">{% csrf_token %}<input type="hidden" name="action" value="delete"><input type="hidden" name="pk" value="{{ p.id }}"><button type="submit" class="btn btn-sm btn-outline-danger rounded-pill py-0 px-2" title="Löschen"><i class="bi bi-trash"></i></button></form>
                         </td>
                     </tr>
